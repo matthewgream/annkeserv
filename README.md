@@ -1,15 +1,17 @@
 # annkeserv
 
-One of three tools for an archive of Annke camera clips, each working on what the one before left:
+One of four tools for a house's Annke cameras: three keep an archive of their clips, each working on what the one before
+left, and one drives the cameras themselves:
 
 | | |
 |---|---|
-| [annkepull](https://github.com/matthewgream/annkepull) | fetches the event clips from the cameras' SD cards into the archive, every 2 hours by day, 4 by night |
-| [annkescan](https://github.com/matthewgream/annkescan) | flags the people, animals and vehicles in each clip, with a daily report to MQTT; and vehicles at the wide camera, as its stills come |
+| [annkepull](https://github.com/matthewgream/annkepull) | fetches the event clips from the cameras' SD cards into the archive, every 2 hours by day, 4 by night; and keeps each camera's settings, a snapshot when they change (annkeconf) |
+| [annkescan](https://github.com/matthewgream/annkescan) | flags the people, animals and vehicles in each clip, with reports to MQTT; and vehicles at the wide camera, as its stills come; and, once they are old, removes the clips with nothing in them (annkeprune) |
 | **annkeserv** | browses the archive over HTTP, with what annkescan found |
+| [annkemqtt](https://github.com/matthewgream/annkemqtt) | the cameras over MQTT, and back: their alarm (a siren, spoken warnings, a prompt tone) sounded on request, for the house console |
 
-They share nothing but the archive's files (`<archive>/<camera>/<YYYYMMDD>/recording_<...>.mp4`, with
-annkescan's `.json` and `.jpg` beside each clip), so each runs on its own.
+The archive's three share nothing but its files (`<archive>/<camera>/<YYYYMMDD>/recording_<...>.mp4`, with annkescan's
+`.json` and `.jpg` beside each clip), and annkemqtt nothing but the cameras, so each runs on its own.
 
 Browses the camera archive over HTTP, for the house: a selector of cameras at the top, a calendar of
 the days each camera has (newest first), and per day the day's clips in time order with their
