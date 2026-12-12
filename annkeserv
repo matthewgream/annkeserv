@@ -23,8 +23,8 @@
 // per change of its directory (annkescan renames its files into place, which updates the mtime).
 //
 // A camera can also have detections (detections-<name>=<directory>): the stills annkescan-realtime found
-// a vehicle in, with boxes, as <YYYYMMDD>/<YYYYMMDDHHMMSS>.jpg in UTC, and those with people, as
-// <YYYYMMDDHHMMSS>-people.jpg. They are shown by local time: the calendar shows days with any in orange, with
+// a vehicle in, with boxes, as <YYYYMMDD>/<YYYYMMDDHHMMSS>.jpg in UTC, and those with people or animals, as
+// <YYYYMMDDHHMMSS>-people.jpg and -animals.jpg. They are shown by local time: the calendar shows days with any in orange, with
 // their count on hover, and a day's page lists each after the day's files, the still on hover.
 //
 // Config: /etc/default/annkeserv (key=value).   Usage: annkeserv [config]
@@ -70,7 +70,7 @@ if (!CAMERAS.length) {
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const RE_DAY = /^\d{8}$/;
 const RE_FILE = /^[\w-]*?(\d{8})(\d{6})?(?:_\d+)?\.mp4$/;   // <prefix>_<YYYYMMDD>[<HHMMSS>][_<n>].mp4
-const RE_DETECTION = /^(\d{8})\d{6}(?:-(people))?\.jpg$/; // <YYYYMMDDHHMMSS>[-people].jpg, in UTC, in its UTC day's directory
+const RE_DETECTION = /^(\d{8})\d{6}(?:-(people|animals))?\.jpg$/; // <YYYYMMDDHHMMSS>[-<group>].jpg, in UTC, in its UTC day's directory
 const two = (n) => String(n).padStart(2, '0');
 const fmtDate = (d) => `${d.slice(0, 4)} ${MONTHS[Number(d.slice(4, 6)) - 1]} ${Number(d.slice(6, 8))}`;
 const fmtTime = (t) => `${t.slice(0, 2)}:${t.slice(2, 4)}:${t.slice(4, 6)}`;

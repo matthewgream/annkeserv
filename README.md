@@ -77,7 +77,7 @@ Login is HTTP basic, as the weather archiver: blank user, the configured passwor
 
 A camera can also have detections, set with `detections-<name>=<directory>`. These are the stills that
 annkescan-realtime found a vehicle in, kept with the boxes drawn as `<YYYYMMDD>/<YYYYMMDDHHMMSS>.jpg`,
-in UTC, and those with people, as `<YYYYMMDDHHMMSS>-people.jpg`. On workshop, the wide camera's are in
+in UTC, and those with people or animals, as `<YYYYMMDDHHMMSS>-people.jpg` and `-animals.jpg`. On workshop, the wide camera's are in
 `/opt/storage/weather/detections`.
 
 They are shown by local time:
@@ -85,7 +85,7 @@ They are shown by local time:
 - the calendar shows days with any in orange, and hovering one gives a card with how many there were
   and from when to when;
 - a day's page lists each detection among the day's files, with its time, its size and "View Image";
-  hovering the 🚗 (or 🚶) shows the still.
+  hovering the 🚗 (or 🚶, or 🐾) shows the still.
 
 A UTC day's directory is re-read only when it has changed.
 
