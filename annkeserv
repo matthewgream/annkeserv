@@ -23,9 +23,9 @@
 // per change of its directory (annkescan renames its files into place, which updates the mtime).
 //
 // A camera can also have detections (detections-<name>=<directory>): the stills annkescan-realtime found
-// a vehicle in, with boxes, as <YYYYMMDD>/<YYYYMMDDHHMMSS>.jpg in UTC. They are shown by local time: the
-// calendar shows days with any in orange, with their count on hover, and a day's page lists each after the
-// day's files, the still on hover.
+// a vehicle in, with boxes, as <YYYYMMDD>/<YYYYMMDDHHMMSS>.jpg in UTC, and those with people, as
+// <YYYYMMDDHHMMSS>-people.jpg. They are shown by local time: the calendar shows days with any in orange, with
+// their count on hover, and a day's page lists each after the day's files, the still on hover.
 //
 // Config: /etc/default/annkeserv (key=value).   Usage: annkeserv [config]
 
@@ -70,7 +70,7 @@ if (!CAMERAS.length) {
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const RE_DAY = /^\d{8}$/;
 const RE_FILE = /^[\w-]*?(\d{8})(\d{6})?(?:_\d+)?\.mp4$/;   // <prefix>_<YYYYMMDD>[<HHMMSS>][_<n>].mp4
-const RE_DETECTION = /^(\d{8})\d{6}\.jpg$/;         // <YYYYMMDDHHMMSS>.jpg, in UTC, in its UTC day's directory
+const RE_DETECTION = /^(\d{8})\d{6}(?:-(people))?\.jpg$/; // <YYYYMMDDHHMMSS>[-people].jpg, in UTC, in its UTC day's directory
 const two = (n) => String(n).padStart(2, '0');
 const fmtDate = (d) => `${d.slice(0, 4)} ${MONTHS[Number(d.slice(4, 6)) - 1]} ${Number(d.slice(6, 8))}`;
 const fmtTime = (t) => `${t.slice(0, 2)}:${t.slice(2, 4)}:${t.slice(4, 6)}`;
@@ -101,7 +101,7 @@ async function listDays(cam) {
     return days;
 }
 
-// a camera's detections by local date: date -> [{ name, time }, ...], oldest first; a UTC day's directory is
+// a camera's detections by local date: date -> [{ name, time, group }, ...], oldest first; a UTC day's directory is
 // re-read only when it has changed
 const detectionDirs = new Map();                    // dir -> { mtimeMs, names }
 async function listDetections(cam) {
@@ -118,7 +118,7 @@ async function listDetections(cam) {
         for (const name of known.names) {
             const { date, time } = localOf(name.slice(0, 14));
             if (!byDate.has(date)) byDate.set(date, []);
-            byDate.get(date).push({ name, time });
+            byDate.get(date).push({ name, time, group: RE_DETECTION.exec(name)[2] || 'vehicles' });
         }
     }
     return byDate;
@@ -309,11 +309,14 @@ function seenLines(found) {
     return lines;
 }
 
-// a day's detections, as a line: how many, and from when to when
-function detectionLine(detections) {
-    if (!detections?.length) return '';
-    const n = detections.length, first = fmtTime(detections[0].time).slice(0, 5), last = fmtTime(detections[n - 1].time).slice(0, 5);
-    return `${GROUPS.vehicles} vehicles in ${n} still${n === 1 ? '' : 's'}, ${first === last ? `at ${first}` : `${first} to ${last}`}`;
+// a day's detections, a line for each group: how many, and from when to when
+function detectionLines(detections) {
+    return Object.keys(GROUPS).flatMap((g) => {
+        const of = (detections || []).filter((d) => d.group === g), n = of.length;
+        if (!n) return [];
+        const first = fmtTime(of[0].time).slice(0, 5), last = fmtTime(of[n - 1].time).slice(0, 5);
+        return [`${GROUPS[g]} ${g} in ${n} still${n === 1 ? '' : 's'}, ${first === last ? `at ${first}` : `${first} to ${last}`}`];
+    });
 }
 
 // as server-snapshot-list.ejs: one row per week, newest first, each row laid out Sunday .. Monday
@@ -344,9 +347,9 @@ function calendar(cam, days, found) {
                     return `<a href="/${esc(cam.name)}/list/${d.date}" class="date-link${Object.keys(f?.groups || {}).length ? ' seen' : ''}">${text}${card}</a>`;
                 }
                 if (d.info?.files?.length || d.info?.detections) {
-                    const line = detectionLine(d.info.detections);
-                    const card = line ? `<span class="card">${[fmtDate(d.date), line].map(esc).join('<br>')}</span>` : '';
-                    return `<a href="/${esc(cam.name)}/list/${d.date}" class="date-link${line ? ' seen' : ''}">${text}${card}</a>`;
+                    const lines = detectionLines(d.info.detections);
+                    const card = lines.length ? `<span class="card">${[fmtDate(d.date), ...lines].map(esc).join('<br>')}</span>` : '';
+                    return `<a href="/${esc(cam.name)}/list/${d.date}" class="date-link${lines.length ? ' seen' : ''}">${text}${card}</a>`;
                 }
                 return `<span class="date-placeholder">${text}</span>`;
             });
@@ -425,13 +428,13 @@ async function pageDay(cam, date, days) {
             time: e.time || '',
             html: row(e.time, `${e.secs !== undefined ? fmtLength(e.secs).padStart(6, ' ').replace(/ /g, '&nbsp;') + ' &middot; ' : ''}${fmtSize(e.size)}`, link(e.name, 'View Video') + seenIcons(e)),
         })),
-        ...detections.map((d) => ({ time: d.time, html: row(d.time, fmtSize(d.size), link(d.name, 'View Image') + link(d.name, GROUPS.vehicles, 'item-seen')) })),
+        ...detections.map((d) => ({ time: d.time, html: row(d.time, fmtSize(d.size), link(d.name, 'View Image') + link(d.name, GROUPS[d.group], 'item-seen')) })),
     ].sort((a, b) => a.time.localeCompare(b.time));
     const seen = found?.checked ? seenLines(found).slice(1).join(' &middot; ') : '';
     const summary = [
         entries.length ? `${entries.length} clip${entries.length === 1 ? '' : 's'}${total ? `, ${fmtLength(total)} in all` : ''}` : '',
         seen,
-        esc(detectionLine(detections)),
+        ...detectionLines(detections).map(esc),
     ].filter(Boolean);
     const body = `    <h1><a href="/${esc(cam.name)}/list">${esc(cam.name)}</a>: ${fmtDate(date)}</h1>
     <p>${summary.join(' &middot; ')}</p>
