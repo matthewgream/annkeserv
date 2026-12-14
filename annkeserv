@@ -407,6 +407,10 @@ const STYLE = `
         details[open] { flex-basis: 100%; }
         details .det { display: block; padding: 2px 0; }
         summary { color: #718096; cursor: pointer; }
+        .left-out { text-align: right; font-size: 14px; color: #718096; }
+        .left-out label { cursor: pointer; }
+        .left-out input { vertical-align: -2px; margin: 0 4px 0 0; }
+        .item-list.hiding .det.out, .item-list.hiding .out-row, .item-list.hiding .out-only { display: none; }
         #mark { display: none; position: fixed; z-index: 11; border: 3px solid #00e5ff; border-radius: 4px; box-sizing: border-box; pointer-events: none; }`;
 
 async function page(title, cam, date, body, admin) {
@@ -564,9 +568,19 @@ const THUMB_SCRIPT = `
     </script>`;
 const ADMIN_SCRIPT = `
     <script>
+        // those left out are hidden, until asked for: then for every day looked at in this tab
+        const hiding = (set) => {
+            if (set !== undefined) sessionStorage.setItem('left-out', set ? 'hide' : 'show');
+            const on = sessionStorage.getItem('left-out') !== 'show', box = document.querySelector('.left-out input');
+            document.querySelector('.item-list').classList.toggle('hiding', on);
+            if (box) box.checked = on;
+        };
+        hiding();
+        addEventListener('pageshow', () => hiding());
+        document.addEventListener('change', (e) => { if (e.target.closest('.left-out')) hiding(e.target.checked); });
         document.addEventListener('click', async (e) => {
             const b = e.target.closest('.det button');
-            if (!b) return;
+            if (!b || e.detail > 1) return;             // not a double click's second: the list may have moved up under it
             const d = b.closest('.det').dataset;
             if (b.dataset.ask && !confirm(b.dataset.ask)) return;
             const undo = b.dataset.do === 'undo';
@@ -584,6 +598,7 @@ const ADMIN_SCRIPT = `
             const open = [...document.querySelectorAll('details[open]')].map((x) => x.dataset.of);
             const now = new DOMParser().parseFromString(await (await fetch(location.pathname)).text(), 'text/html');
             for (const what of ['.day-summary', '.item-list']) document.querySelector(what).replaceWith(now.querySelector(what));
+            hiding();
             document.querySelectorAll('details').forEach((x) => { if (open.includes(x.dataset.of)) x.open = true; });
             hide();
         });
@@ -610,7 +625,9 @@ function controls(cam, e, others) {
     };
     const list = places(cam, e.dets, e.result);
     if (list.length <= 2) return list.map(chip).join('');
-    return `<details data-of="${esc(e.result)}"><summary>${list.length} places</summary>${list.map(chip).join('')}</details>`;
+    const out = list.filter((p) => p.screen).length, left = list.length - out;
+    const count = [left ? n_(left, 'place') : '', out ? `<span class="out-only">${left ? ', ' : ''}${out} left out</span>` : ''].join('');
+    return `<details data-of="${esc(e.result)}"${left ? '' : ' class="out-only"'}><summary>${count}</summary>${list.map(chip).join('')}</details>`;
 }
 
 async function pageDay(cam, date, days, admin) {
@@ -650,7 +667,8 @@ async function pageDay(cam, date, days, admin) {
         return e.thumb ? link(e.name.replace(/\.mp4$/, '.jpg'), icons, 'item-seen', thumbV) : `<span class="item-seen">${icons}</span>`;
     };
     const edit = (e) => (admin && e.dets?.length ? controls(cam, e, others(e.result)) : '');
-    const clipEdit = (e) => edit({ ...e, result: e.name.replace(/\.mp4$/, ''), picture: e.thumb ? href(e.name.replace(/\.mp4$/, '.jpg'), thumbV) : undefined });
+    const resultOf = (clip) => clip.name.replace(/\.mp4$/, '');
+    const clipEdit = (e) => edit({ ...e, result: resultOf(e), picture: e.thumb ? href(e.name.replace(/\.mp4$/, '.jpg'), thumbV) : undefined });
     const row = (time, meta, view, out = false) => `
             <div class="item-entry${out ? ' out-row' : ''}">
                 <span class="item-detail">${time ? fmtTime(time) : ''}</span><span class="item-meta">${meta}</span>${view}
@@ -669,9 +687,13 @@ async function pageDay(cam, date, days, admin) {
         seen,
         ...detectionLines(counted).map(esc),
     ].filter(Boolean);
+    // for the admin: how many of the things found are left out, which the list hides unless told not to
+    const results = admin ? [...entries.map((e) => ({ ...e, result: resultOf(e) })), ...detections].filter((e) => e.dets) : [];
+    const leftOut = results.flatMap((e) => places(cam, e.dets, e.result)).filter((p) => p.screen).length;
     const body = `    <h1><a href="/${esc(cam.name)}/list">${esc(cam.name)}</a>: ${fmtDate(date)}</h1>
     <p class="day-summary">${summary.join(' &middot; ')}</p>
-    <div class="item-list${admin ? ' admin-list' : ''}">${rows.map((r) => r.html).join('')}
+    <div class="item-list${admin ? ' admin-list hiding' : ''}">${leftOut ? `
+            <div class="left-out"><label><input type="checkbox" checked autocomplete="off">hide ${leftOut} removed/screened</label></div>` : ''}${rows.map((r) => r.html).join('')}
     </div>${admin || entries.some((e) => e.thumb) || detections.length ? THUMB_SCRIPT : ''}${admin ? ADMIN_SCRIPT : ''}`;
     return page(`Camera: ${cam.name}: ${fmtDate(date)}`, cam, date, body, admin);
 }

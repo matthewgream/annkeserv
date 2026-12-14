@@ -100,7 +100,8 @@ found, with its score and two buttons; over one, the picture is shown with that 
   what was found before and from now on. It first says how many others that is.
 - **remove**: that one alone is left out, in that clip or still. For where something real may well come.
 
-What was left out stays on the admin's pages, in grey, with **undo**. Nobody else sees it, and it is not counted.
+What was left out stays on the admin's pages, in grey, with **undo**. Nobody else sees it, and it is not counted. The list
+hides it too, until "hide ... removed/screened", at its top right, is unticked; the browser tab keeps that from day to day.
 
 Each is one small file in that folder, `web-<...>.json`, which undo deletes. annkescan (clips) and annkescan-realtime
 (wide's stills) go by them within seconds: they correct the results already written, and their pictures. The pages here go
