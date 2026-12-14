@@ -12,6 +12,9 @@
 //     /<camera>/list/<YYYYMMDD>   the day's files, oldest first: time, length, size, link, what was seen
 //     /<camera>/file/<file>       a file, from <YYYYMMDD>/ or the camera's top level (or a clip's .jpg, or a
 //                                 detection)
+//     /admin                      asks for the admin's login (the same password), and from then on the days' pages
+//                                 have what the admin can do: see screens, below
+//     /<camera>/screen, /unscreen (POST, the admin's)
 //
 // A camera's directory holds either day subdirectories (<YYYYMMDD>/recording_<YYYYMMDDHHMMSS>.mp4, as
 // annkepull writes) or just top-level files with the date in their name (timelapse_<YYYYMMDD>.mp4). Each
@@ -26,6 +29,12 @@
 // a vehicle in, with boxes, as <YYYYMMDD>/<YYYYMMDDHHMMSS>.jpg in UTC, and those with people or animals, as
 // <YYYYMMDDHHMMSS>-people.jpg and -animals.jpg. They are shown by local time: the calendar shows days with any in orange, with
 // their count on hover, and a day's page lists each after the day's files, the still on hover.
+//
+// With screens=<directory>, annkescan's folder of known false positives, the user "admin" can add to it from a day's page,
+// for each thing found: "screen" leaves out whatever is found in that place (the same camera, group, and about the size),
+// before and from now on; "remove" leaves out that one, in that clip or still alone. It is one file written there for
+// each (web-<...>.json, which "undo" deletes): annkescan and annkescan-realtime see it within seconds and go by it, and
+// so do the pages here, at once. Nothing else is written, and nothing of the archive is changed from here.
 //
 // Config: /etc/default/annkeserv (key=value).   Usage: annkeserv [config]
 
@@ -56,7 +65,9 @@ const CAMERAS = Object.entries(cfg)                 // camera-<name>=<directory>
     .map(([k, v]) => k.slice('camera-'.length))
     .map((name) => ({ name, dir: cfg[`camera-${name}`], detections: cfg[`detections-${name}`] || '' }));
 const PORT = num('port', 8088);
-const USERNAME = cfg['username'] || '';
+const USERNAME = cfg['username'] || '';             // empty: any will do
+const ADMIN = cfg['admin'] || 'admin';              // the username that may screen (with the same password)
+const SCREENS = cfg['screens'] || '';               // annkescan's folder of known false positives; empty: nobody may
 const PASSWORD = cfg['password'] || '';             // empty: no login
 const DIR_PWA = cfg['pwa'] || [path.join(__dirname, 'pwa'), '/usr/local/share/annkeserv'].find((d) => fs.existsSync(d));
 
@@ -101,9 +112,18 @@ async function listDays(cam) {
     return days;
 }
 
-// a camera's detections by local date: date -> [{ name, time, group }, ...], oldest first; a UTC day's directory is
-// re-read only when it has changed
-const detectionDirs = new Map();                    // dir -> { mtimeMs, names }
+// what a result (annkescan's .json) found and counts, and what it left out for a screen, which is gone by here as
+// the screens are now; undefined for one without (older than they are)
+const foundIn = (r) =>
+    Array.isArray(r?.detections)
+        ? [...r.detections, ...(r.ignored || []).filter((d) => d.why === 'screen' || d.why === 'removed')].map(({ group, score, box }) => ({ group, score, box }))
+        : undefined;
+const readResult = (file) => fs.promises.readFile(file, 'utf8').then(JSON.parse);
+
+// a camera's detections by local date: date -> [{ name, time, group, result, dets, frame }, ...], oldest first (dets, what is in
+// it, and frame, the still's size, from the .json beside it, if there is one); a UTC day's directory is re-read only when
+// it has changed
+const detectionDirs = new Map();                    // dir -> { mtimeMs, names, results: Map(name -> { dets, frame }) }
 async function listDetections(cam) {
     const byDate = new Map();
     if (!cam.detections) return byDate;
@@ -112,21 +132,31 @@ async function listDetections(cam) {
         const dir = path.join(cam.detections, day), stat = await fs.promises.stat(dir);
         let known = detectionDirs.get(dir);
         if (known?.mtimeMs !== stat.mtimeMs) {
-            known = { mtimeMs: stat.mtimeMs, names: (await fs.promises.readdir(dir)).filter((n) => RE_DETECTION.test(n)).sort() };
+            const all = new Set(await fs.promises.readdir(dir)), names = [...all].filter((n) => RE_DETECTION.test(n)).sort(), results = new Map();
+            await Promise.all(
+                names
+                    .filter((n) => all.has(n.replace(/\.jpg$/, '.json')))
+                    .map(async (n) => {
+                        const r = await readResult(path.join(dir, n.replace(/\.jpg$/, '.json'))).catch(() => undefined);
+                        results.set(n, { dets: foundIn(r), frame: r?.frame });
+                        if (r?.frame) cam.frame = r.frame;
+                    })
+            );
+            known = { mtimeMs: stat.mtimeMs, names, results };
             detectionDirs.set(dir, known);
         }
         for (const name of known.names) {
             const { date, time } = localOf(name.slice(0, 14));
             if (!byDate.has(date)) byDate.set(date, []);
-            byDate.get(date).push({ name, time, group: RE_DETECTION.exec(name)[2] || 'vehicles' });
+            byDate.get(date).push({ name, time, group: RE_DETECTION.exec(name)[2] || 'vehicles', result: name.replace(/\.jpg$/, ''), date, ...known.results.get(name) });
         }
     }
     return byDate;
 }
 
-// mp4 length from the movie header (mvhd): near the start when written with +faststart (annkepull), else in
+// mp4 length from the movie header (mvhd), and width, from the first track with one (tkhd): near the start when written with +faststart (annkepull), else in
 // the movie box after the media (the timelapse), found by walking the top-level boxes
-const lengths = new Map();                          // file -> { mtimeMs, secs }
+const movies = new Map();                           // file -> { mtimeMs, secs, width }
 function mvhdSecs(buffer) {
     const at = buffer.indexOf('mvhd');
     if (at < 4 || at + 36 > buffer.length) return undefined;
@@ -134,71 +164,170 @@ function mvhdSecs(buffer) {
         ? Number(buffer.readBigUInt64BE(at + 28)) / buffer.readUInt32BE(at + 24)
         : buffer.readUInt32BE(at + 20) / buffer.readUInt32BE(at + 16);
 }
-async function mp4Length(file, stat) {
-    const known = lengths.get(file);
-    if (known?.mtimeMs === stat.mtimeMs) return known.secs;
-    let secs;
+function tkhdWidth(buffer) {
+    for (let at = buffer.indexOf('tkhd'); at >= 4; at = buffer.indexOf('tkhd', at + 4)) {
+        const i = at + (buffer[at + 4] === 1 ? 92 : 80), width = i + 2 <= buffer.length ? buffer.readUInt16BE(i) : 0;
+        if (width) return width;
+    }
+    return undefined;
+}
+async function movieOf(file, stat) {
+    const known = movies.get(file);
+    if (known?.mtimeMs === stat.mtimeMs) return known;
+    let secs, width;
     const fh = await fs.promises.open(file, 'r');
     try {
         const read = async (at, n) => {
             const { buffer, bytesRead } = await fh.read(Buffer.alloc(n), 0, n, at);
             return buffer.subarray(0, bytesRead);
         };
-        secs = mvhdSecs(await read(0, 65536));
+        const head = await read(0, 65536);
+        [secs, width] = [mvhdSecs(head), tkhdWidth(head)];
         // each box is <size><type>, with a size of 1 meaning a 64-bit one after the type (0: to the end)
         for (let at = 0, n = 0; secs === undefined && at + 16 <= stat.size && n < 32; n++) {
             const box = await read(at, 16), size = box.readUInt32BE(0) === 1 ? Number(box.readBigUInt64BE(8)) : box.readUInt32BE(0);
-            if (box.toString('latin1', 4, 8) === 'moov') secs = mvhdSecs(await read(at, 65536));
+            if (box.toString('latin1', 4, 8) === 'moov') {
+                const movie = await read(at, 65536);
+                [secs, width] = [mvhdSecs(movie), tkhdWidth(movie)];
+            }
             if (size < 8) break;
             at += size;
         }
     } finally {
         await fh.close();
     }
-    lengths.set(file, { mtimeMs: stat.mtimeMs, secs });
-    return secs;
+    const movie = { mtimeMs: stat.mtimeMs, secs, width };
+    movies.set(file, movie);
+    return movie;
 }
 
-// annkescan's results for a day's directory: per clip what was seen (group -> best score) and whether
-// there is a thumbnail, and per group how many clips; re-read only when the directory has changed
+// annkescan's results for a day's directory: per clip what was found, and whether there is a thumbnail; re-read only
+// when the directory has changed. And, by the screens as they are now, what was seen (group -> best score), and
+// per group how many clips
 const GROUPS = { people: '🚶', animals: '🐾', vehicles: '🚗' };
-const dayResults = new Map();                       // dir -> { mtimeMs, clips, checked, groups, seen: Map(name -> { seen, thumb }) }
-async function results(dir) {
+const dayResults = new Map();                       // dir -> { mtimeMs, clips, checked, groups, seen: Map(name -> { seen, thumb, dets }) }
+async function results(cam, dir) {
+    return bySeen(cam, await readDay(dir));
+}
+async function readDay(dir) {
     const stat = await fs.promises.stat(dir), known = dayResults.get(dir);
     if (known?.mtimeMs === stat.mtimeMs) return known;
-    const names = await fs.promises.readdir(dir), have = new Set(names), seen = new Map(), groups = {};
+    const names = await fs.promises.readdir(dir), have = new Set(names), seen = new Map();
     const clips = names.filter((n) => RE_FILE.test(n));
     await Promise.all(
         clips
             .filter((n) => have.has(n.replace(/\.mp4$/, '.json')))
             .map(async (n) => {
                 try {
-                    const r = JSON.parse(await fs.promises.readFile(path.join(dir, n.replace(/\.mp4$/, '.json')), 'utf8'));
-                    seen.set(n, { seen: r.seen || {}, thumb: have.has(n.replace(/\.mp4$/, '.jpg')) });
+                    const r = await readResult(path.join(dir, n.replace(/\.mp4$/, '.json')));
+                    seen.set(n, { seen: r.seen || {}, thumb: have.has(n.replace(/\.mp4$/, '.jpg')), dets: foundIn(r) });
                 } catch {
                     /* unreadable: taken as not checked, until the directory next changes */
                 }
             })
     );
-    for (const r of seen.values()) for (const g of Object.keys(r.seen)) groups[g] = (groups[g] || 0) + 1;
-    const result = { mtimeMs: stat.mtimeMs, clips: clips.length, checked: seen.size, groups, seen };
+    const result = { mtimeMs: stat.mtimeMs, clips: clips.length, checked: seen.size, groups: {}, seen, screens: undefined };
     dayResults.set(dir, result);
     return result;
 }
+function bySeen(cam, day) {
+    if (day.screens === screens.files) return day;
+    const groups = {};
+    for (const [n, r] of day.seen) {
+        if (r.dets) {
+            r.seen = {};
+            for (const d of r.dets) if (!screenOf(cam, d, n.replace(/\.mp4$/, ''))) r.seen[d.group] = Math.max(r.seen[d.group] || 0, d.score);
+        }
+        for (const g of Object.keys(r.seen)) groups[g] = (groups[g] || 0) + 1;
+    }
+    return Object.assign(day, { groups, screens: screens.files });
+}
 // for the calendar, which wants every day: what is cached, refreshed behind it; read now only when nothing is
-const resultsSoon = (dir) => {
-    const fresh = results(dir).catch(() => undefined);
-    return dayResults.get(dir) || fresh;
+const resultsSoon = (cam, dir) => {
+    const fresh = results(cam, dir).catch(() => undefined), known = dayResults.get(dir);
+    return known ? bySeen(cam, known) : fresh;
 };
+
+// ------------------------------------------------------------------------------------------ screens
+
+// The known false positives in SCREENS, all the cameras', by the same rule as annkescan's (its screens.js): each detection
+// in a file there leaves out those of its camera and group in the same place; with "only", in that result alone
+const area = (b) => (b[2] - b[0]) * (b[3] - b[1]);
+function samePlace(s, box) {
+    const x = (box[0] + box[2]) / 2, y = (box[1] + box[3]) / 2, ratio = area(box) / area(s);
+    return x >= s[0] && x <= s[2] && y >= s[1] && y <= s[3] && ratio <= 2 && ratio >= 0.5;
+}
+const screens = { files: '', by: new Map() };       // files: their names and times; by: "<camera>/<group>" -> [{ box, only, file }]
+async function loadScreens() {
+    if (!SCREENS) return;
+    const names = (await fs.promises.readdir(SCREENS).catch(() => [])).filter((n) => n.endsWith('.json')).sort();
+    const stats = await Promise.all(names.map((n) => fs.promises.stat(path.join(SCREENS, n)).then((s) => `${n}@${s.mtimeMs}`, () => n)));
+    const files = stats.join(' ');
+    if (files === screens.files) return;
+    const by = new Map();
+    for (const n of names) {
+        const r = await readResult(path.join(SCREENS, n)).catch(() => undefined);   // annkescan says which it can't read
+        for (const d of r?.detections || []) {
+            if (!r.camera || !d.group || !d.box) continue;
+            const key = `${r.camera}/${d.group}`;
+            by.set(key, [...(by.get(key) || []), { box: d.box, only: r.only, file: n }]);
+        }
+    }
+    Object.assign(screens, { files, by });
+}
+// the screen that leaves out a detection of <result>, if any
+const screenOf = (cam, d, result) => screens.by.get(`${cam.name}/${d.group}`)?.find((s) => (!s.only || s.only === result) && samePlace(s.box, d.box));
+// of a still's: whether any is left (one without a .json is as it is)
+const shows = (cam, e) => !e.dets || e.dets.some((d) => !screenOf(cam, d, e.result));
+
+// what is in a clip or a still, a place once (a clip has a thing in several keyframes; the best of each): those that count,
+// best first, and those left out, with their screen: [{ group, score, box, screen }, ...]
+function places(cam, dets, result) {
+    const list = [];
+    for (const d of [...dets].sort((a, b) => b.score - a.score)) {
+        const screen = screenOf(cam, d, result);
+        if (!list.some((p) => p.group === d.group && p.screen === screen && samePlace(p.box, d.box))) list.push({ ...d, screen });
+    }
+    return list.sort((a, b) => !!a.screen - !!b.screen);
+}
+
+// every result of a camera's: [{ result, date, dets }, ...]
+async function allResults(cam) {
+    const all = [...(await listDetections(cam)).values()].flat().filter((e) => e.dets);
+    for (const date of await fs.promises.readdir(cam.dir).catch(() => []))
+        for (const [n, r] of (RE_DAY.test(date) && dayResults.get(path.join(cam.dir, date))?.seen) || [])
+            if (r.dets?.length) all.push({ result: n.replace(/\.mp4$/, ''), date, dets: r.dets });
+    return all;
+}
+
+// What the admin asks for, as JSON: screen {result, group, box, only: true|false}, a detection of a result's as the page has
+// it; unscreen {file}. A screen is named for what it is of, so the same one twice is one file
+const RE_SCREEN = /^web-[\w-]+\.json$/;
+async function screen(cam, { result, group, box, only }) {
+    const found = (await allResults(cam)).find((e) => e.result === result)?.dets.find((d) => d.group === group && JSON.stringify(d.box) === JSON.stringify(box));
+    if (!found) throw Object.assign(new Error('no such detection'), { status: 404 });
+    const name = `web-${cam.name}-${result}-${group}-${box[0]}-${box[1]}${only ? '-only' : ''}.json`, file = path.join(SCREENS, name);
+    const content = { camera: cam.name, ...(only ? { only: result } : { from: result }), detections: [found], by: 'annkeserv', made: new Date().toISOString() };
+    await fs.promises.writeFile(`${file}.part`, JSON.stringify(content) + '\n');
+    await fs.promises.rename(`${file}.part`, file);
+    return name;
+}
+async function unscreen(cam, { file }) {
+    if (!RE_SCREEN.test(file || '') || !file.startsWith(`web-${cam.name}-`)) throw Object.assign(new Error('not one made here'), { status: 400 });
+    await fs.promises.unlink(path.join(SCREENS, file));
+    return file;
+}
+
+// ------------------------------------------------------------------------------------------ a day
 
 async function listDay(cam, date) {
     const dir = path.join(cam.dir, date);
     const names = (await fs.promises.readdir(dir)).filter((n) => RE_FILE.test(n) && RE_FILE.exec(n)[1] === date).sort();
-    const found = await results(dir).catch(() => undefined);
+    const found = await results(cam, dir).catch(() => undefined);
     const entries = await Promise.all(
         names.map(async (name) => {
-            const file = path.join(dir, name), stat = await fs.promises.stat(file);
-            return { name, time: RE_FILE.exec(name)[2], size: stat.size, secs: await mp4Length(file, stat).catch(() => undefined), ...found?.seen.get(name) };
+            const file = path.join(dir, name), stat = await fs.promises.stat(file), { secs, width } = await movieOf(file, stat).catch(() => ({}));
+            return { name, time: RE_FILE.exec(name)[2], size: stat.size, secs, frame: width && [width], ...found?.seen.get(name) };
         })
     );
     return { entries, found };
@@ -264,9 +393,23 @@ const STYLE = `
         .item-entry a:hover { text-decoration: underline; }
         .item-detail { font-weight: 500; min-width: 80px; margin-right: 16px; }
         .item-meta { font-family: monospace; min-width: 160px; margin-right: 16px; color: #718096; }
-        .empty { color: #718096; }`;
+        .empty { color: #718096; }
+        .selector .admin { margin-left: auto; align-self: center; color: #ed8936; font-weight: 500; }
+        .admin-list .item-entry { flex-wrap: wrap; }
+        .det { margin-left: 16px; white-space: nowrap; }
+        .det button { margin-left: 4px; padding: 1px 8px; border: 1px solid #cbd5e0; border-radius: 6px; background-color: white; color: #4299e1; font: inherit; font-size: 13px; cursor: pointer; }
+        .det button:hover { background-color: #ebf8ff; }
+        .det button:disabled { color: #a0aec0; cursor: default; }
+        .det.out { color: #a0aec0; }
+        .out-row > span, .out-row > a { opacity: 0.45; }
+        .out-row > .det { opacity: 1; }
+        details { margin-left: 16px; }
+        details[open] { flex-basis: 100%; }
+        details .det { display: block; padding: 2px 0; }
+        summary { color: #718096; cursor: pointer; }
+        #mark { display: none; position: fixed; z-index: 11; border: 3px solid #00e5ff; border-radius: 4px; box-sizing: border-box; pointer-events: none; }`;
 
-async function page(title, cam, date, body) {
+async function page(title, cam, date, body, admin) {
     // the selector keeps the day when the other camera has it
     const has = async (c) => date && (fs.existsSync(path.join(c.dir, date)) || (await listDays(c).catch(() => new Map())).has(date));
     const selector = (
@@ -291,7 +434,7 @@ async function page(title, cam, date, body) {
     </style>
 </head>
 <body>
-    <div class="selector">${selector}</div>
+    <div class="selector">${selector}${admin ? '<span class="admin">admin</span>' : ''}</div>
 ${body}
 </body>
 </html>
@@ -363,10 +506,15 @@ function calendar(cam, days, found) {
     return rows.join('');
 }
 
-async function pageList(cam) {
+async function pageList(cam, admin) {
     const days = await listDays(cam);
+    for (const [date, { detections, ...info }] of days) {
+        const counted = (detections || []).filter((d) => shows(cam, d));
+        if (counted.length || info.dir || info.files || (detections && admin)) days.set(date, { ...info, detections: detections && counted });
+        else days.delete(date);
+    }
     const found = new Map(
-        await Promise.all([...days].filter(([, info]) => info.dir).map(async ([date]) => [date, await resultsSoon(path.join(cam.dir, date))]))
+        await Promise.all([...days].filter(([, info]) => info.dir).map(async ([date]) => [date, await resultsSoon(cam, path.join(cam.dir, date))]))
     );
     const body = days.size
         ? `    <h1>${esc(cam.name)} (${days.size} days)</h1>
@@ -374,30 +522,98 @@ async function pageList(cam) {
     </div>`
         : `    <h1>${esc(cam.name)}</h1>
     <p class="empty">Nothing archived yet.</p>`;
-    return page(`Camera: ${cam.name}`, cam, undefined, body);
+    return page(`Camera: ${cam.name}`, cam, undefined, body, admin);
 }
 
-// shows a clip's thumbnail by the pointer while over its icons; loaded on the first hover, so the list stays light
+// shows a clip's thumbnail by the pointer while over its icons; loaded on the first hover, so the list stays light. The
+// admin's, over one thing found, with that one marked; and its buttons, after which the list is taken from the page again
 const THUMB_SCRIPT = `
-    <img id="thumb" alt="">
+    <img id="thumb" alt=""><div id="mark"></div>
     <script>
-        const thumb = document.getElementById('thumb');
-        let at;
+        const thumb = document.getElementById('thumb'), mark = document.getElementById('mark');
+        let at, over;
         // beside the pointer, kept on screen (again once loaded, when its size is known)
         const place = (e) => {
             at = e || at;
             thumb.style.left = Math.max(8, Math.min(at.clientX + 16, innerWidth - thumb.offsetWidth - 8)) + 'px';
             thumb.style.top = Math.max(8, Math.min(at.clientY + 16, innerHeight - thumb.offsetHeight - 8)) + 'px';
+            const of = over && over.dataset.box && over.dataset.frame && thumb.complete && thumb.naturalWidth;
+            mark.style.display = of ? 'block' : 'none';
+            if (!of) return;
+            // the whole frame is across the picture's width, at its top
+            const t = thumb.getBoundingClientRect(), k = t.width / over.dataset.frame, b = JSON.parse(over.dataset.box).map((v) => v * k), out = 5;
+            Object.assign(mark.style, { left: t.left + b[0] - out + 'px', top: t.top + b[1] - out + 'px', width: b[2] - b[0] + 2 * out + 'px', height: b[3] - b[1] + 2 * out + 'px' });
         };
-        for (const a of document.querySelectorAll('a.item-seen')) {
-            a.addEventListener('mouseenter', (e) => { thumb.src = a.href; thumb.style.display = 'block'; place(e); });
-            a.addEventListener('mousemove', place);
-            a.addEventListener('mouseleave', () => { thumb.style.display = 'none'; });
-        }
-        thumb.addEventListener('load', () => at && place());
+        const hovered = (e) => e.target.closest && e.target.closest('a.item-seen, .det[data-thumb]');
+        const hide = () => { over = undefined; thumb.style.display = mark.style.display = 'none'; };
+        document.addEventListener('mouseover', (e) => {
+            const a = hovered(e);
+            if (a === over) return;
+            hide();
+            if (!a) return;
+            over = a;
+            const src = new URL(a.dataset.thumb || a.href, location).href;
+            if (thumb.src !== src) thumb.src = src;
+            thumb.style.display = 'block';
+            place(e);
+        });
+        document.addEventListener('mousemove', (e) => { if (over) place(e); });
+        document.documentElement.addEventListener('mouseleave', hide);
+        thumb.addEventListener('load', () => at && over && place());
+        thumb.addEventListener('error', hide);
+    </script>`;
+const ADMIN_SCRIPT = `
+    <script>
+        document.addEventListener('click', async (e) => {
+            const b = e.target.closest('.det button');
+            if (!b) return;
+            const d = b.closest('.det').dataset;
+            if (b.dataset.ask && !confirm(b.dataset.ask)) return;
+            const undo = b.dataset.do === 'undo';
+            b.closest('.det').querySelectorAll('button').forEach((x) => (x.disabled = true));
+            try {
+                const r = await fetch('/' + d.camera + (undo ? '/unscreen' : '/screen'), {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(undo ? { file: d.file } : { result: d.result, group: d.group, box: JSON.parse(d.box), only: b.dataset.do === 'remove' }),
+                });
+                if (!r.ok) throw new Error((await r.text()) || r.status);
+            } catch (x) {
+                alert('Not done: ' + x.message);
+            }
+            const open = [...document.querySelectorAll('details[open]')].map((x) => x.dataset.of);
+            const now = new DOMParser().parseFromString(await (await fetch(location.pathname)).text(), 'text/html');
+            for (const what of ['.day-summary', '.item-list']) document.querySelector(what).replaceWith(now.querySelector(what));
+            document.querySelectorAll('details').forEach((x) => { if (open.includes(x.dataset.of)) x.open = true; });
+            hide();
+        });
     </script>`;
 
-async function pageDay(cam, date, days) {
+const n_ = (n, what) => `${n} ${what}${n === 1 ? '' : 's'}`;
+// what the admin sees of a clip or a still: each thing found with its score and "screen" and "remove", and those left out,
+// with "undo" (but for a screen that was not made here). others(p): what its screen would leave out besides: { n, days }
+function controls(cam, e, others) {
+    const chip = (p) => {
+        const data = { camera: cam.name, result: e.result, group: p.group, box: JSON.stringify(p.box), frame: e.frame?.[0], thumb: e.picture, file: p.screen?.file };
+        const attrs = Object.entries(data).filter(([, v]) => v !== undefined).map(([k, v]) => ` data-${k}="${esc(v)}"`).join('');
+        const button = (what, title, ask = '') => `<button data-do="${what}" title="${esc(title)}"${ask ? ` data-ask="${esc(ask)}"` : ''}>${what}</button>`;
+        const text = `${GROUPS[p.group]} ${p.score.toFixed(2)}`;
+        if (p.screen) {
+            const { only, file } = p.screen, also = only ? 0 : others(p).n;
+            const what = only ? 'removed' : 'screened', mine = RE_SCREEN.test(file);
+            return `<span class="det out"${attrs}>${text} ${what}${
+                mine ? button('undo', only ? 'count it again' : `take the screen away (${file})`, also ? `Take this screen away? It also leaves out ${n_(also, 'other')}.` : '') : ` <span title="${esc(file)}">(by hand)</span>`
+            }</span>`;
+        }
+        const { n, days } = others(p), also = n ? `It also leaves out ${n_(n, 'other')} found before, on ${n_(days, 'day')}.` : 'None other was found there before.';
+        return `<span class="det"${attrs}>${text}${button('screen', `leave out any ${p.group} found in this place, before and from now on`, `Screen ${p.group} of about this size in this place, from now on? ${also}`)}${button('remove', 'leave out this one alone')}</span>`;
+    };
+    const list = places(cam, e.dets, e.result);
+    if (list.length <= 2) return list.map(chip).join('');
+    return `<details data-of="${esc(e.result)}"><summary>${list.length} places</summary>${list.map(chip).join('')}</details>`;
+}
+
+async function pageDay(cam, date, days, admin) {
     const day = days.get(date);
     let entries = [], found;
     if (day?.dir) ({ entries, found } = await listDay(cam, date));
@@ -405,54 +621,77 @@ async function pageDay(cam, date, days) {
         entries = await Promise.all(
             day.files.sort().map(async (name) => {
                 const file = path.join(cam.dir, name), stat = await fs.promises.stat(file);
-                return { name, time: RE_FILE.exec(name)[2], size: stat.size, secs: await mp4Length(file, stat).catch(() => undefined) };
+                return { name, time: RE_FILE.exec(name)[2], size: stat.size, secs: (await movieOf(file, stat).catch(() => undefined))?.secs };
             })
         );
     const detections = await Promise.all(
-        (day?.detections || []).map(async (d) => ({ ...d, size: (await fs.promises.stat(path.join(cam.detections, d.name.slice(0, 8), d.name))).size }))
+        (day?.detections || [])
+            .filter((d) => admin || shows(cam, d))
+            .map(async (d) => {
+                const stat = await fs.promises.stat(path.join(cam.detections, d.name.slice(0, 8), d.name));
+                return { ...d, size: stat.size, v: Math.round(stat.mtimeMs), frame: d.group === 'vehicles' ? undefined : d.frame || cam.frame };   // the vehicles' picture is not of the whole frame
+            })
     );
+    const counted = detections.filter((d) => shows(cam, d));
+    // for the admin: the camera's results that still count, to say what else a screen would leave out
+    const all = admin ? await allResults(cam) : [];
+    const others = (result) => (p) => {
+        const same = all.filter((e) => e.result !== result && e.dets.some((d) => d.group === p.group && samePlace(p.box, d.box) && (p.screen ? screenOf(cam, d, e.result) === p.screen : !screenOf(cam, d, e.result))));
+        return { n: same.length, days: new Set(same.map((e) => e.date)).size };
+    };
     const total = entries.reduce((t, e) => t + (e.secs || 0), 0);
-    const link = (name, text, cls = '') => `<a${cls ? ` class="${cls}"` : ''} href="/${esc(cam.name)}/file/${esc(name)}" target="_blank">${text}</a>`;
+    // pictures are kept by the browser, so one drawn again (some of its boxes left out) needs another address: ?v=<time>
+    const href = (name, v) => `/${cam.name}/file/${name}${v ? `?v=${v}` : ''}`;
+    const link = (name, text, cls = '', v = 0) => `<a${cls ? ` class="${cls}"` : ''} href="${esc(href(name, v))}" target="_blank">${text}</a>`;
+    const thumbV = found ? Math.round(found.mtimeMs) : 0;
     const seenIcons = (e) => {
         const icons = Object.keys(GROUPS).filter((g) => e.seen?.[g] !== undefined).map((g) => GROUPS[g]).join('');
         if (!icons) return '';
-        return e.thumb ? link(e.name.replace(/\.mp4$/, '.jpg'), icons, 'item-seen') : `<span class="item-seen">${icons}</span>`;
+        return e.thumb ? link(e.name.replace(/\.mp4$/, '.jpg'), icons, 'item-seen', thumbV) : `<span class="item-seen">${icons}</span>`;
     };
-    const row = (time, meta, view) => `
-            <div class="item-entry">
+    const edit = (e) => (admin && e.dets?.length ? controls(cam, e, others(e.result)) : '');
+    const clipEdit = (e) => edit({ ...e, result: e.name.replace(/\.mp4$/, ''), picture: e.thumb ? href(e.name.replace(/\.mp4$/, '.jpg'), thumbV) : undefined });
+    const row = (time, meta, view, out = false) => `
+            <div class="item-entry${out ? ' out-row' : ''}">
                 <span class="item-detail">${time ? fmtTime(time) : ''}</span><span class="item-meta">${meta}</span>${view}
             </div>`;
     // the files (a timelapse has no time, so first), and the detections among them, in time order
     const rows = [
         ...entries.map((e) => ({
             time: e.time || '',
-            html: row(e.time, `${e.secs !== undefined ? fmtLength(e.secs).padStart(6, ' ').replace(/ /g, '&nbsp;') + ' &middot; ' : ''}${fmtSize(e.size)}`, link(e.name, 'View Video') + seenIcons(e)),
+            html: row(e.time, `${e.secs !== undefined ? fmtLength(e.secs).padStart(6, ' ').replace(/ /g, '&nbsp;') + ' &middot; ' : ''}${fmtSize(e.size)}`, link(e.name, 'View Video') + seenIcons(e) + clipEdit(e)),
         })),
-        ...detections.map((d) => ({ time: d.time, html: row(d.time, fmtSize(d.size), link(d.name, 'View Image') + link(d.name, GROUPS[d.group], 'item-seen')) })),
+        ...detections.map((d) => ({ time: d.time, html: row(d.time, fmtSize(d.size), link(d.name, 'View Image', '', d.v) + link(d.name, GROUPS[d.group], 'item-seen', d.v) + edit({ ...d, picture: href(d.name, d.v) }), !shows(cam, d)) })),
     ].sort((a, b) => a.time.localeCompare(b.time));
     const seen = found?.checked ? seenLines(found).slice(1).join(' &middot; ') : '';
     const summary = [
         entries.length ? `${entries.length} clip${entries.length === 1 ? '' : 's'}${total ? `, ${fmtLength(total)} in all` : ''}` : '',
         seen,
-        ...detectionLines(detections).map(esc),
+        ...detectionLines(counted).map(esc),
     ].filter(Boolean);
     const body = `    <h1><a href="/${esc(cam.name)}/list">${esc(cam.name)}</a>: ${fmtDate(date)}</h1>
-    <p>${summary.join(' &middot; ')}</p>
-    <div class="item-list">${rows.map((r) => r.html).join('')}
-    </div>${entries.some((e) => e.thumb) || detections.length ? THUMB_SCRIPT : ''}`;
-    return page(`Camera: ${cam.name}: ${fmtDate(date)}`, cam, date, body);
+    <p class="day-summary">${summary.join(' &middot; ')}</p>
+    <div class="item-list${admin ? ' admin-list' : ''}">${rows.map((r) => r.html).join('')}
+    </div>${admin || entries.some((e) => e.thumb) || detections.length ? THUMB_SCRIPT : ''}${admin ? ADMIN_SCRIPT : ''}`;
+    return page(`Camera: ${cam.name}: ${fmtDate(date)}`, cam, date, body, admin);
 }
 
 // ------------------------------------------------------------------------------------------ http
 
 const digest = (s) => crypto.createHash('sha256').update(s).digest();
-function authorised(req) {
-    if (!PASSWORD) return true;
+// who is asking, from basic auth: { admin }, or undefined without the password (or, when one is set, the username)
+function login(req) {
+    if (!PASSWORD) return { admin: false };         // without one, anyone: so nobody is the admin
     const m = /^Basic\s+(\S+)$/i.exec(req.headers.authorization || '');
-    if (!m) return false;
+    if (!m) return undefined;
     const given = Buffer.from(m[1], 'base64').toString(), colon = given.indexOf(':');
-    if (colon < 0) return false;
-    return given.slice(0, colon) === USERNAME && crypto.timingSafeEqual(digest(given.slice(colon + 1)), digest(PASSWORD));
+    if (colon < 0 || !crypto.timingSafeEqual(digest(given.slice(colon + 1)), digest(PASSWORD))) return undefined;
+    const username = given.slice(0, colon), admin = !!SCREENS && username === ADMIN;
+    return admin || !USERNAME || username === USERNAME ? { admin } : undefined;
+}
+function askLogin(res) {
+    res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="annkeserv"', 'Content-Type': 'text/plain' });
+    return res.end('Authentication required');
 }
 
 function sendHtml(res, html) {
@@ -486,9 +725,23 @@ function sendFile(req, res, file) {
     return pipeline(fs.createReadStream(file, { start, end }), res, () => {});
 }
 
+// what the admin sends: a little JSON. Only as JSON, and from a page of ours: a browser sends the login along with what
+// any other site makes it post, but not with this type unless we had said it may
+async function body(req) {
+    if (!/^application\/json\b/.test(req.headers['content-type'] || '') || !['same-origin', undefined].includes(req.headers['sec-fetch-site']))
+        throw Object.assign(new Error('not from here'), { status: 403 });
+    let text = '';
+    for await (const part of req) if ((text += part).length > 4096) throw Object.assign(new Error('too long'), { status: 413 });
+    try {
+        return Object(JSON.parse(text));
+    } catch {
+        throw Object.assign(new Error('not JSON'), { status: 400 });
+    }
+}
+
 async function route(req, res) {
-    if (req.method !== 'GET' && req.method !== 'HEAD') {
-        res.writeHead(405, { Allow: 'GET, HEAD' });
+    if (!['GET', 'HEAD', 'POST'].includes(req.method)) {
+        res.writeHead(405, { Allow: 'GET, HEAD, POST' });
         return res.end();
     }
     // install metadata stays open: android's webapk minting and the browser's manifest fetch can't present
@@ -500,20 +753,35 @@ async function route(req, res) {
     }
     const icon = pathname.startsWith('/pwa/') && pathname.slice('/pwa/'.length);
     if (DIR_PWA && PWA_ICONS.includes(icon)) return sendFile(req, res, path.join(DIR_PWA, icon));
-    if (!authorised(req)) {
-        res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="annkeserv"', 'Content-Type': 'text/plain' });
-        return res.end('Authentication required');
-    }
+    const user = login(req);
+    if (!user) return askLogin(res);
     const parts = decodeURIComponent(new URL(req.url, 'http://x').pathname).split('/').filter(Boolean);
     if (!parts.length) {
         res.writeHead(302, { Location: `/${CAMERAS[0].name}/list` });
         return res.end();
     }
+    if (parts[0] === 'admin' && parts.length === 1 && SCREENS && PASSWORD) {
+        // asked for again, until it is the admin's: the browser then has that one for every page
+        if (!user.admin) return askLogin(res);
+        res.writeHead(302, { Location: '/' });
+        return res.end();
+    }
     const cam = CAMERAS.find((c) => c.name === parts[0]);
-    if (cam && parts[1] === 'list' && parts.length === 2) return sendHtml(res, await pageList(cam));
+    const act = req.method === 'POST' && cam && parts.length === 2 && { screen, unscreen }[parts[1]];
+    if (req.method === 'POST') {
+        if (!act) throw Object.assign(new Error('not found'), { status: 404 });
+        if (!user.admin) throw Object.assign(new Error("the admin's"), { status: 403 });
+        await loadScreens();
+        const file = await act(cam, await body(req));
+        console.log(`annkeserv: ${parts[1]}: ${file}, from ${req.socket.remoteAddress}`);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ file }));
+    }
+    if (parts[1] === 'list') await loadScreens();
+    if (cam && parts[1] === 'list' && parts.length === 2) return sendHtml(res, await pageList(cam, user.admin));
     if (cam && parts[1] === 'list' && parts.length === 3 && RE_DAY.test(parts[2])) {
         const days = await listDays(cam);
-        if (days.has(parts[2])) return sendHtml(res, await pageDay(cam, parts[2], days));
+        if (days.has(parts[2])) return sendHtml(res, await pageDay(cam, parts[2], days, user.admin));
     }
     if (cam && parts[1] === 'file' && parts.length === 3) {
         const file = findFile(cam, parts[2]);
@@ -527,13 +795,15 @@ async function route(req, res) {
 http.createServer((req, res) =>
     route(req, res).catch((e) => {
         console.error(`annkeserv: ${req.method} ${req.url}: ${e.message}`);
-        if (!res.headersSent) res.writeHead(e.code === 'ENOENT' ? 404 : 500, { 'Content-Type': 'text/plain' });
-        res.end(e.code === 'ENOENT' ? 'not found' : 'error');
+        const status = e.status || (e.code === 'ENOENT' ? 404 : 500);
+        if (!res.headersSent) res.writeHead(status, { 'Content-Type': 'text/plain' });
+        res.end(e.status ? e.message : status === 404 ? 'not found' : 'error');
     })
 ).listen(PORT, async () => {
-    console.log(`annkeserv: ${CAMERAS.map((c) => `${c.name}=${c.dir}`).join(' ')}, port ${PORT}, ${PASSWORD ? 'login' : 'no login'}`);
+    console.log(`annkeserv: ${CAMERAS.map((c) => `${c.name}=${c.dir}`).join(' ')}, port ${PORT}, ${PASSWORD ? 'login' : 'no login'}${PASSWORD && SCREENS ? `, "${ADMIN}" screens in ${SCREENS}` : ''}`);
+    await loadScreens();
     // read every day's results once now, a day at a time, so the first calendar shown is not the one that waits
     for (const cam of CAMERAS)
         for (const [date, info] of await listDays(cam).catch(() => new Map()))
-            if (info.dir) await results(path.join(cam.dir, date)).catch(() => undefined);
+            if (info.dir) await results(cam, path.join(cam.dir, date)).catch(() => undefined);
 });

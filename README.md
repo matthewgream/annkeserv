@@ -42,6 +42,7 @@ Config goes to `/etc/default/annkeserv` (mode 600: it holds the password). A per
     /<camera>/list              calendar of the camera's days
     /<camera>/list/<YYYYMMDD>   the day's clips (and detections), oldest first
     /<camera>/file/<file>       a file, served with byte ranges (video seeks)
+    /admin                      asks for the admin's login
 
 Each `camera-<name>=<directory>` is one of two shapes, told apart by what is in it:
 
@@ -70,8 +71,7 @@ A day's results are read once per change of its directory (annkescan renames its
 which updates the directory's mtime), and all of them once at startup, in the background, so the
 calendar does not wait on hundreds of small reads.
 
-Login is HTTP basic, as the weather archiver: blank user, the configured password. An empty
-`password=` turns the login off.
+Login is HTTP basic: any username, the configured password. An empty `password=` turns the login off.
 
 ## Detections
 
@@ -88,6 +88,25 @@ They are shown by local time:
   hovering the 🚗 (or 🚶, or 🐾) shows the still.
 
 A UTC day's directory is re-read only when it has changed.
+
+## Screening
+
+What is found is sometimes wrong, and often in the same place again. With `screens=<directory>`, annkescan's folder of
+known false positives, the user `admin` (the same password; `admin=` for another name) can say so. Go to `/admin` to be
+asked for that login, as a browser keeps the one it has. A day's page then has, after each clip and still, each thing
+found, with its score and two buttons; over one, the picture is shown with that one marked:
+
+- **screen**: whatever of its kind (people, animals, vehicles) is found in that place, at about that size, is left out, in
+  what was found before and from now on. It first says how many others that is.
+- **remove**: that one alone is left out, in that clip or still. For where something real may well come.
+
+What was left out stays on the admin's pages, in grey, with **undo**. Nobody else sees it, and it is not counted.
+
+Each is one small file in that folder, `web-<...>.json`, which undo deletes. annkescan (clips) and annkescan-realtime
+(wide's stills) go by them within seconds: they correct the results already written, and their pictures. The pages here go
+by them at once. The service can write nothing but that folder (`annkeserv.service.d/screens.conf`, which `make install`
+writes from the config), and only takes these requests as JSON from its own pages, so no other site can send them with the
+browser's login.
 
 ## License
 
