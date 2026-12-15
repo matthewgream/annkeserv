@@ -506,7 +506,7 @@ async function page(title, cam, date, body, admin) {
 <body>
     <div class="selector">${selector}${
         admin
-            ? `${KEPT ? `<a href="/kept"${title === 'Kept' ? ' class="current"' : ''}>kept</a>` : ''}<a href="/help"${title === 'Help' ? ' class="current"' : ''}>help</a><span class="admin">admin</span>`
+            ? `${KEPT ? `<a href="/kept"${title === 'kept' ? ' class="current"' : ''}>kept</a>` : ''}<a href="/help"${title === 'help' ? ' class="current"' : ''}>help</a><span class="admin">admin</span>`
             : ''
     }</div>
 ${body}
@@ -611,10 +611,10 @@ async function pageKept() {
                 <span class="item-detail"><a href="/${esc(k.cam.name)}/list/${esc(k.date)}">${esc(k.cam.name)} ${fmtDay(k.date)}</a></span><span class="item-meta">${k.time ? fmtTime(k.time) : ''}${found(k.name)}</span><a href="/${esc(k.cam.name)}/file/${esc(k.file)}" target="_blank">${k.what === 'clip' ? 'View Video' : 'View Image'}</a>${keepStar(k.cam, k.name, true)}
             </div>`
     );
-    const body = `    <h1>Kept (<span id="kept-count">${list.length}</span>)</h1>
+    const body = `    <h1>kept (<span id="kept-count">${list.length}</span>)</h1>
     <div class="item-list kept-list">${rows.join('') || '<p class="empty">Nothing marked to keep yet: the star beside a clip or a still, on its day.</p>'}
     </div>${KEPT_SCRIPT}`;
-    return page('Kept', undefined, undefined, body, true);
+    return page('kept', undefined, undefined, body, true);
 }
 // a star taken off here leaves its line, in grey, until the page is loaded again: so a slip is put back with one more click
 const KEPT_SCRIPT = `
@@ -688,7 +688,7 @@ async function pageHelp() {
     const below = Object.entries(BELOW).map(([cam, b]) => `${esc(cam)} ${b}`);
     const tuning = TUNING ? markdown(await fs.promises.readFile(TUNING, 'utf8').catch(() => '')) : '';
     const said = (what) => (known ? what : `<i>(set in annkescan's config: give annkeserv ${c('annkescan=<its config>')} to see it here)</i>`);
-    const body = `    <h1>Help</h1>
+    const body = `    <h1>help</h1>
     <div class="help">
     <h2>What is looked for, where</h2>
     <ul>
@@ -772,7 +772,7 @@ async function pageHelp() {
     </ul>
     ${tuning ? `<h2>What was tuned, and why</h2>\n    ${tuning}` : ''}
     </div>`;
-    return page('Help', undefined, undefined, body, true);
+    return page('help', undefined, undefined, body, true);
 }
 
 // the days there is something on, for whoever is looking: a day of nothing but what is left out is the admin's alone
