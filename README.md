@@ -111,7 +111,8 @@ What was left out stays on the admin's pages, in grey, with **undo**. Nobody els
 hides it too, until "hide ... removed/screened", at its top right, is unticked; the browser tab keeps that from day to day.
 
 With `kept=<directory>`, the admin can mark a clip or a still to keep: the star beside it (orange when kept), a file
-`<camera>-<name>.json` there. annkeprune never removes a clip marked so, and a **kept** tab lists them all. With
+`<camera>-<name>.json` there. annkeprune never removes a clip marked so, and a **kept** tab lists them all, each with
+its star, to take it off from there (its line stays, in grey, until the page is loaded again). With
 `tuning=<file>`, the tuning log (annkescan's `TUNING.md`) is shown at the end of the help page.
 
 The admin also has a **help** tab beside the cameras, which says all this, with the settings as they are (with

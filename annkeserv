@@ -353,16 +353,20 @@ const keptNow = async () => new Set(KEPT ? await fs.promises.readdir(KEPT).catch
 async function keep(cam, { name, on }) {
     if (!KEPT) throw Object.assign(new Error('nowhere to keep'), { status: 404 });
     if (typeof name !== 'string' || !RE_KEEP.test(name) || typeof on !== 'boolean') throw Object.assign(new Error('name and on'), { status: 400 });
-    const what = findFile(cam, `${name}.mp4`) ? 'clip' : findFile(cam, `${name}.jpg`) ? 'still' : undefined;
-    if (!what) throw Object.assign(new Error('no such clip or still'), { status: 404 });
     const file = path.join(KEPT, keptFile(cam, name));
+    // taken off even when what it marked is gone
     if (!on) await fs.promises.rm(file, { force: true });
     else {
+        const what = findFile(cam, `${name}.mp4`) ? 'clip' : findFile(cam, `${name}.jpg`) ? 'still' : undefined;
+        if (!what) throw Object.assign(new Error('no such clip or still'), { status: 404 });
         await fs.promises.writeFile(`${file}.part`, JSON.stringify({ camera: cam.name, name, what, by: 'annkeserv', made: new Date().toISOString() }) + '\n');
         await fs.promises.rename(`${file}.part`, file);
     }
     return keptFile(cam, name);
 }
+// the admin's star by a clip or a still: orange when kept; a click turns it over
+const keepStar = (cam, name, on) =>
+    `<button class="keep${on ? ' on' : ''}" data-camera="${esc(cam.name)}" data-name="${esc(name)}" data-on="${on}" title="${on ? 'kept: never pruned (take it off)' : 'keep: never pruned, and listed under kept'}">${on ? '&#9733;' : '&#9734;'}</button>`;
 
 // ------------------------------------------------------------------------------------------ a day
 
@@ -596,17 +600,45 @@ async function pageKept() {
             /* not one of ours */
         }
     list.sort((a, b) => `${b.date}${b.time}`.localeCompare(`${a.date}${a.time}`));
+    // a picture of what was found says what: wide's <stamp>-people and so on
+    const found = (name) => {
+        const g = /-(\w+)$/.exec(name)?.[1];
+        return GROUPS[g] ? ` ${GROUPS[g]} ${g}` : '';
+    };
     const rows = list.map(
         (k) => `
             <div class="item-entry">
-                <span class="item-detail"><a href="/${esc(k.cam.name)}/list/${esc(k.date)}">${esc(k.cam.name)} ${fmtDay(k.date)}</a></span><span class="item-meta">${k.time ? fmtTime(k.time) : ''}</span><a href="/${esc(k.cam.name)}/file/${esc(k.file)}" target="_blank">${k.what === 'clip' ? 'View Video' : 'View Image'}</a>
+                <span class="item-detail"><a href="/${esc(k.cam.name)}/list/${esc(k.date)}">${esc(k.cam.name)} ${fmtDay(k.date)}</a></span><span class="item-meta">${k.time ? fmtTime(k.time) : ''}${found(k.name)}</span><a href="/${esc(k.cam.name)}/file/${esc(k.file)}" target="_blank">${k.what === 'clip' ? 'View Video' : 'View Image'}</a>${keepStar(k.cam, k.name, true)}
             </div>`
     );
-    const body = `    <h1>Kept (${list.length})</h1>
+    const body = `    <h1>Kept (<span id="kept-count">${list.length}</span>)</h1>
     <div class="item-list kept-list">${rows.join('') || '<p class="empty">Nothing marked to keep yet: the star beside a clip or a still, on its day.</p>'}
-    </div>`;
+    </div>${KEPT_SCRIPT}`;
     return page('Kept', undefined, undefined, body, true);
 }
+// a star taken off here leaves its line, in grey, until the page is loaded again: so a slip is put back with one more click
+const KEPT_SCRIPT = `
+    <script>
+        document.addEventListener('click', async (e) => {
+            const k = e.target.closest('button.keep');
+            if (!k || e.detail > 1) return;
+            const on = k.dataset.on !== 'true';
+            k.disabled = true;
+            try {
+                const r = await fetch('/' + k.dataset.camera + '/keep', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: k.dataset.name, on }) });
+                if (!r.ok) throw new Error((await r.text()) || r.status);
+                k.dataset.on = on;
+                k.classList.toggle('on', on);
+                k.innerHTML = on ? '&#9733;' : '&#9734;';
+                k.title = on ? 'kept: never pruned (take it off)' : 'not kept now (keep it again)';
+                k.closest('.item-entry').classList.toggle('out-row', !on);
+                document.getElementById('kept-count').textContent = document.querySelectorAll('.kept-list button.keep.on').length;
+            } catch (x) {
+                alert('Not done: ' + x.message);
+            }
+            k.disabled = false;
+        });
+    </script>`;
 
 // a little markdown, for the tuning log: ## and ### headings, - lists, paragraphs, \`code\` and **bold**
 function markdown(text) {
@@ -727,6 +759,8 @@ async function pageHelp() {
             marked so: it removes, once they are ${said(Object.entries(scan).filter(([k]) => k.startsWith('prune-')).map(([k, x]) => `${esc(k.slice(6))} ${esc(x)}`).join(', ') + ' months')} old, those with nothing seen in them, so
             this is for one where what mattered was left out, or not found. Those with anything seen are kept anyway, and so is
             each of wide's pictures: nothing here removes them. All that is marked is listed under <b>kept</b>.` : 'Not set up: no <code>kept=</code> folder.'}</li>
+        ${KEPT ? `<li>Under <b>kept</b>, each has its star too, to take it off there, say when a better example has come along. Its line stays,
+            in grey, until the page is loaded again, so a click again keeps it after all.</li>` : ''}
     </ul>
     <h2>To keep in mind</h2>
     <ul>
@@ -928,11 +962,7 @@ async function pageDay(cam, date, days, admin) {
     const clipEdit = (e) => edit({ ...e, result: resultOf(e), picture: e.thumb ? href(e.name.replace(/\.mp4$/, '.jpg'), thumbV) : undefined });
     // the admin's star: kept, or to keep
     const kept = admin ? await keptNow() : new Set();
-    const star = (name) => {
-        if (!admin || !KEPT) return '';
-        const on = kept.has(keptFile(cam, name));
-        return `<button class="keep${on ? ' on' : ''}" data-camera="${esc(cam.name)}" data-name="${esc(name)}" data-on="${on}" title="${on ? 'kept: never pruned (take it off)' : 'keep: never pruned, and listed under kept'}">${on ? '&#9733;' : '&#9734;'}</button>`;
-    };
+    const star = (name) => (admin && KEPT ? keepStar(cam, name, kept.has(keptFile(cam, name))) : '');
     const row = (time, meta, view, out = false) => `
             <div class="item-entry${out ? ' out-row' : ''}">
                 <span class="item-detail">${time ? fmtTime(time) : ''}</span><span class="item-meta">${meta}</span>${view}
