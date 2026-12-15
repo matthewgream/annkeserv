@@ -74,6 +74,11 @@ const SCREENS = cfg['screens'] || '';               // annkescan's folder of kno
 const PASSWORD = cfg['password'] || '';             // empty: no login
 // screens-below-<camera>=<score>: what a screen made here for that camera leaves out, at most; none: any score
 const BELOW = Object.fromEntries(Object.keys(cfg).filter((k) => k.startsWith('screens-below-') && num(k) !== undefined).map((k) => [k.slice('screens-below-'.length), num(k)]));
+// kept=<directory>: what the admin marked to keep, a file each (<camera>-<clip or still>.json): annkeprune never removes
+// a clip marked so, and they are listed under "kept". Empty: nothing can be marked
+const KEPT = cfg['kept'] || '';
+// tuning=<file>: the log of what was tuned and why (markdown: ## headings, - lists), shown at the end of the admin's help
+const TUNING = cfg['tuning'] || '';
 // annkescan=<its config>: read for the admin's help page, to say what it looks for and its rules as they are; empty: not said
 const ANNKESCAN = cfg['annkescan'] || '';
 const DIR_PWA = cfg['pwa'] || [path.join(__dirname, 'pwa'), '/usr/local/share/annkeserv'].find((d) => fs.existsSync(d));
@@ -341,6 +346,24 @@ async function unscreen(cam, { file }) {
     return file;
 }
 
+// What the admin marks to keep, as JSON: {name, on: true|false}, a clip's name without .mp4 or a still's without .jpg
+const RE_KEEP = /^(?:[\w-]*?\d{8}(?:\d{6})?(?:_\d+)?|\d{14}(?:-(?:people|animals))?)$/;
+const keptFile = (cam, name) => `${cam.name}-${name}.json`;
+const keptNow = async () => new Set(KEPT ? await fs.promises.readdir(KEPT).catch(() => []) : []);
+async function keep(cam, { name, on }) {
+    if (!KEPT) throw Object.assign(new Error('nowhere to keep'), { status: 404 });
+    if (typeof name !== 'string' || !RE_KEEP.test(name) || typeof on !== 'boolean') throw Object.assign(new Error('name and on'), { status: 400 });
+    const what = findFile(cam, `${name}.mp4`) ? 'clip' : findFile(cam, `${name}.jpg`) ? 'still' : undefined;
+    if (!what) throw Object.assign(new Error('no such clip or still'), { status: 404 });
+    const file = path.join(KEPT, keptFile(cam, name));
+    if (!on) await fs.promises.rm(file, { force: true });
+    else {
+        await fs.promises.writeFile(`${file}.part`, JSON.stringify({ camera: cam.name, name, what, by: 'annkeserv', made: new Date().toISOString() }) + '\n');
+        await fs.promises.rename(`${file}.part`, file);
+    }
+    return keptFile(cam, name);
+}
+
 // ------------------------------------------------------------------------------------------ a day
 
 async function listDay(cam, date) {
@@ -434,6 +457,10 @@ const STYLE = `
         .left-out label { cursor: pointer; }
         .left-out input { vertical-align: -2px; margin: 0 4px 0 0; }
         .item-list.hiding .det.out, .item-list.hiding .out-row, .item-list.hiding .out-only { display: none; }
+        button.keep { margin-left: 8px; padding: 0 4px; border: none; background: none; color: #cbd5e0; font-size: 16px; cursor: pointer; }
+        button.keep:hover { color: #ed8936; }
+        button.keep.on { color: #ed8936; }
+        .kept-list .item-detail { min-width: 160px; }
         h1.day-title { margin-bottom: 4px; }
         .day-nav { display: flex; gap: 16px; margin: 0 0 12px; font-size: 14px; }
         .day-nav > * { min-width: 100px; }
@@ -442,6 +469,8 @@ const STYLE = `
         .help { background-color: white; padding: 4px 24px 16px; border-radius: 8px; box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1); line-height: 1.5; }
         .help h2 { color: #4299e1; font-size: 18px; margin: 20px 0 6px; }
         .help li { margin-bottom: 4px; }
+        .help h3 { font-size: 16px; margin: 16px 0 4px; }
+        .help h4 { font-size: 15px; margin: 12px 0 4px; }
         .help code { background-color: #edf2f7; padding: 0 4px; border-radius: 4px; font-size: 14px; }
         .help .k { font-weight: 600; }
         #mark { display: none; position: fixed; z-index: 11; border: 3px solid #00e5ff; border-radius: 4px; box-sizing: border-box; pointer-events: none; }`;
@@ -471,7 +500,11 @@ async function page(title, cam, date, body, admin) {
     </style>
 </head>
 <body>
-    <div class="selector">${selector}${admin ? `<a href="/help"${cam ? '' : ' class="current"'}>help</a><span class="admin">admin</span>` : ''}</div>
+    <div class="selector">${selector}${
+        admin
+            ? `${KEPT ? `<a href="/kept"${title === 'Kept' ? ' class="current"' : ''}>kept</a>` : ''}<a href="/help"${title === 'Help' ? ' class="current"' : ''}>help</a><span class="admin">admin</span>`
+            : ''
+    }</div>
 ${body}
 </body>
 </html>
@@ -543,6 +576,70 @@ function calendar(cam, days, found) {
     return rows.join('');
 }
 
+// what the admin marked to keep, newest first, a line each with its day and the file
+async function pageKept() {
+    const local = (stamp) => {
+        const d = new Date(Date.UTC(+stamp.slice(0, 4), +stamp.slice(4, 6) - 1, +stamp.slice(6, 8), +stamp.slice(8, 10), +stamp.slice(10, 12), +stamp.slice(12, 14)));
+        return { date: `${d.getFullYear()}${two(d.getMonth() + 1)}${two(d.getDate())}`, time: `${two(d.getHours())}${two(d.getMinutes())}${two(d.getSeconds())}` };
+    };
+    const list = [];
+    for (const n of [...(await keptNow())].filter((n) => n.endsWith('.json')))
+        try {
+            const k = JSON.parse(await fs.promises.readFile(path.join(KEPT, n), 'utf8')),
+                cam = CAMERAS.find((c) => c.name === k.camera);
+            if (!cam || !RE_KEEP.test(k.name || '')) continue;
+            const clip = k.what === 'clip' && RE_FILE.exec(`${k.name}.mp4`),
+                at = k.what === 'still' ? local(k.name) : clip ? { date: clip[1], time: clip[2] || '' } : undefined;
+            if (!at) continue;
+            list.push({ cam, name: k.name, file: `${k.name}.${k.what === 'clip' ? 'mp4' : 'jpg'}`, what: k.what, made: k.made, ...at });
+        } catch {
+            /* not one of ours */
+        }
+    list.sort((a, b) => `${b.date}${b.time}`.localeCompare(`${a.date}${a.time}`));
+    const rows = list.map(
+        (k) => `
+            <div class="item-entry">
+                <span class="item-detail"><a href="/${esc(k.cam.name)}/list/${esc(k.date)}">${esc(k.cam.name)} ${fmtDay(k.date)}</a></span><span class="item-meta">${k.time ? fmtTime(k.time) : ''}</span><a href="/${esc(k.cam.name)}/file/${esc(k.file)}" target="_blank">${k.what === 'clip' ? 'View Video' : 'View Image'}</a>
+            </div>`
+    );
+    const body = `    <h1>Kept (${list.length})</h1>
+    <div class="item-list kept-list">${rows.join('') || '<p class="empty">Nothing marked to keep yet: the star beside a clip or a still, on its day.</p>'}
+    </div>`;
+    return page('Kept', undefined, undefined, body, true);
+}
+
+// a little markdown, for the tuning log: ## and ### headings, - lists, paragraphs, \`code\` and **bold**
+function markdown(text) {
+    const inline = (t) => esc(t).replace(/\`([^\`]+)\`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
+    const out = [];
+    let list = null,
+        para = [];
+    const flush = () => {
+        if (para.length) out.push(`<p>${inline(para.join(' '))}</p>`);
+        para = [];
+        if (list) out.push(`<ul>${list.map((l) => `<li>${inline(l)}</li>`).join('')}</ul>`);
+        list = null;
+    };
+    for (const line of text.split('\n')) {
+        const h = /^(#{1,3})\s+(.*)$/.exec(line),
+            li = /^\s*-\s+(.*)$/.exec(line);
+        if (h) {
+            flush();
+            out.push(h[1].length === 1 ? '' : `<h${h[1].length + 1}>${inline(h[2])}</h${h[1].length + 1}>`);
+        } else if (li) {
+            if (para.length) flush();
+            (list ??= []).push(li[1]);
+        } else if (!line.trim()) flush();
+        else if (list && /^\s+/.test(line)) list[list.length - 1] += ` ${line.trim()}`;
+        else {
+            if (list) flush();
+            para.push(line.trim());
+        }
+    }
+    flush();
+    return out.filter(Boolean).join('\n');
+}
+
 // the admin's help: what is looked for where, and what screen, remove and the rules do, with the settings as they are now
 async function pageHelp() {
     const scan = {};
@@ -557,6 +654,7 @@ async function pageHelp() {
     const largest = v('realtime-animals-largest'), areas = v('realtime-animals-areas').split(/\s+/).filter(Boolean);
     const clips = Object.entries(scan).filter(([k, x]) => k.startsWith('camera-') && x).map(([k, x]) => `<b>${esc(k.slice(7))}</b>: ${esc(x.split(',').join(', '))}`);
     const below = Object.entries(BELOW).map(([cam, b]) => `${esc(cam)} ${b}`);
+    const tuning = TUNING ? markdown(await fs.promises.readFile(TUNING, 'utf8').catch(() => '')) : '';
     const said = (what) => (known ? what : `<i>(set in annkescan's config: give annkeserv ${c('annkescan=<its config>')} to see it here)</i>`);
     const body = `    <h1>Help</h1>
     <div class="help">
@@ -609,6 +707,13 @@ async function pageHelp() {
         <li>Each is a small file, ${c('web-<camera>-<result>-<kind>-<x>-<y>[-only].json')}, in ${c(SCREENS || '(no folder)')};
             nothing else is written. They are also the record of what was false, to tune by later.</li>
     </ul>
+    <h2>Keep</h2>
+    <ul>
+        <li>${KEPT ? `The star beside a clip or a still marks it to keep (orange), and again takes that off. annkeprune never removes a clip
+            marked so: it removes, once they are ${said(Object.entries(scan).filter(([k]) => k.startsWith('prune-')).map(([k, x]) => `${esc(k.slice(6))} ${esc(x)}`).join(', ') + ' months')} old, those with nothing seen in them, so
+            this is for one where what mattered was left out, or not found. Those with anything seen are kept anyway, and so is
+            each of wide's pictures: nothing here removes them. All that is marked is listed under <b>kept</b>.` : 'Not set up: no <code>kept=</code> folder.'}</li>
+    </ul>
     <h2>To keep in mind</h2>
     <ul>
         <li>A screen goes by place and size, not by what is there: a person bending over a screened flower pot was hidden with
@@ -617,6 +722,7 @@ async function pageHelp() {
         <li>Something real that scores low (far off, half hidden) can be left out by a screen or a rule; a clear one should not be.</li>
         <li>No detector is right every time: what is left wrong is for remove.</li>
     </ul>
+    ${tuning ? `<h2>What was tuned, and why</h2>\n    ${tuning}` : ''}
     </div>`;
     return page('Help', undefined, undefined, body, true);
 }
@@ -703,6 +809,29 @@ const ADMIN_SCRIPT = `
         hiding();
         addEventListener('pageshow', () => hiding());
         document.addEventListener('change', (e) => { if (e.target.closest('.left-out')) hiding(e.target.checked); });
+        const again = async () => {
+            const open = [...document.querySelectorAll('details[open]')].map((x) => x.dataset.of);
+            const now = new DOMParser().parseFromString(await (await fetch(location.pathname)).text(), 'text/html');
+            for (const what of ['.day-summary', '.item-list']) document.querySelector(what).replaceWith(now.querySelector(what));
+            hiding();
+            document.querySelectorAll('details').forEach((x) => { if (open.includes(x.dataset.of)) x.open = true; });
+            hide();
+        };
+        const post = async (url, what) => {
+            try {
+                const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(what) });
+                if (!r.ok) throw new Error((await r.text()) || r.status);
+            } catch (x) {
+                alert('Not done: ' + x.message);
+            }
+        };
+        document.addEventListener('click', async (e) => {
+            const k = e.target.closest('button.keep');
+            if (!k || e.detail > 1) return;
+            k.disabled = true;
+            await post('/' + k.dataset.camera + '/keep', { name: k.dataset.name, on: k.dataset.on !== 'true' });
+            await again();
+        });
         document.addEventListener('click', async (e) => {
             const b = e.target.closest('.det button');
             if (!b || e.detail > 1) return;             // not a double click's second: the list may have moved up under it
@@ -710,22 +839,8 @@ const ADMIN_SCRIPT = `
             if (b.dataset.ask && !confirm(b.dataset.ask)) return;
             const undo = b.dataset.do === 'undo';
             b.closest('.det').querySelectorAll('button').forEach((x) => (x.disabled = true));
-            try {
-                const r = await fetch('/' + d.camera + (undo ? '/unscreen' : '/screen'), {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(undo ? { file: d.file } : { result: d.result, group: d.group, box: JSON.parse(d.box), only: b.dataset.do === 'remove' }),
-                });
-                if (!r.ok) throw new Error((await r.text()) || r.status);
-            } catch (x) {
-                alert('Not done: ' + x.message);
-            }
-            const open = [...document.querySelectorAll('details[open]')].map((x) => x.dataset.of);
-            const now = new DOMParser().parseFromString(await (await fetch(location.pathname)).text(), 'text/html');
-            for (const what of ['.day-summary', '.item-list']) document.querySelector(what).replaceWith(now.querySelector(what));
-            hiding();
-            document.querySelectorAll('details').forEach((x) => { if (open.includes(x.dataset.of)) x.open = true; });
-            hide();
+            await post('/' + d.camera + (undo ? '/unscreen' : '/screen'), undo ? { file: d.file } : { result: d.result, group: d.group, box: JSON.parse(d.box), only: b.dataset.do === 'remove' });
+            await again();
         });
     </script>`;
 
@@ -797,6 +912,13 @@ async function pageDay(cam, date, days, admin) {
     const edit = (e) => (admin && e.dets?.length ? controls(cam, e, others(e.result)) : '');
     const resultOf = (clip) => clip.name.replace(/\.mp4$/, '');
     const clipEdit = (e) => edit({ ...e, result: resultOf(e), picture: e.thumb ? href(e.name.replace(/\.mp4$/, '.jpg'), thumbV) : undefined });
+    // the admin's star: kept, or to keep
+    const kept = admin ? await keptNow() : new Set();
+    const star = (name) => {
+        if (!admin || !KEPT) return '';
+        const on = kept.has(keptFile(cam, name));
+        return `<button class="keep${on ? ' on' : ''}" data-camera="${esc(cam.name)}" data-name="${esc(name)}" data-on="${on}" title="${on ? 'kept: never pruned (take it off)' : 'keep: never pruned, and listed under kept'}">${on ? '&#9733;' : '&#9734;'}</button>`;
+    };
     const row = (time, meta, view, out = false) => `
             <div class="item-entry${out ? ' out-row' : ''}">
                 <span class="item-detail">${time ? fmtTime(time) : ''}</span><span class="item-meta">${meta}</span>${view}
@@ -805,9 +927,9 @@ async function pageDay(cam, date, days, admin) {
     const rows = [
         ...entries.map((e) => ({
             time: e.time || '',
-            html: row(e.time, `${e.secs !== undefined ? fmtLength(e.secs).padStart(6, ' ').replace(/ /g, '&nbsp;') + ' &middot; ' : ''}${fmtSize(e.size)}`, link(e.name, 'View Video') + seenIcons(e) + clipEdit(e)),
+            html: row(e.time, `${e.secs !== undefined ? fmtLength(e.secs).padStart(6, ' ').replace(/ /g, '&nbsp;') + ' &middot; ' : ''}${fmtSize(e.size)}`, link(e.name, 'View Video') + star(e.name.replace(/\.mp4$/, '')) + seenIcons(e) + clipEdit(e)),
         })),
-        ...detections.map((d) => ({ time: d.time, html: row(d.time, fmtSize(d.size), link(d.name, 'View Image', '', d.v) + link(d.name, GROUPS[d.group], 'item-seen', d.v) + edit({ ...d, picture: href(d.name, d.v) }), !shows(cam, d)) })),
+        ...detections.map((d) => ({ time: d.time, html: row(d.time, fmtSize(d.size), link(d.name, 'View Image', '', d.v) + star(d.name.replace(/\.jpg$/, '')) + link(d.name, GROUPS[d.group], 'item-seen', d.v) + edit({ ...d, picture: href(d.name, d.v) }), !shows(cam, d)) })),
     ].sort((a, b) => a.time.localeCompare(b.time));
     const seen = found?.checked ? seenLines(found).slice(1).join(' &middot; ') : '';
     const summary = [
@@ -924,8 +1046,9 @@ async function route(req, res) {
         return res.end();
     }
     if (parts[0] === 'help' && parts.length === 1 && user.admin && req.method !== 'POST') return sendHtml(res, await pageHelp());
+    if (parts[0] === 'kept' && parts.length === 1 && user.admin && KEPT && req.method !== 'POST') return sendHtml(res, await pageKept());
     const cam = CAMERAS.find((c) => c.name === parts[0]);
-    const act = req.method === 'POST' && cam && parts.length === 2 && { screen, unscreen }[parts[1]];
+    const act = req.method === 'POST' && cam && parts.length === 2 && { screen, unscreen, keep }[parts[1]];
     if (req.method === 'POST') {
         if (!act) throw Object.assign(new Error('not found'), { status: 404 });
         if (!user.admin) throw Object.assign(new Error("the admin's"), { status: 403 });

@@ -110,6 +110,10 @@ undo: they are its config's.
 What was left out stays on the admin's pages, in grey, with **undo**. Nobody else sees it, and it is not counted. The list
 hides it too, until "hide ... removed/screened", at its top right, is unticked; the browser tab keeps that from day to day.
 
+With `kept=<directory>`, the admin can mark a clip or a still to keep: the star beside it (orange when kept), a file
+`<camera>-<name>.json` there. annkeprune never removes a clip marked so, and a **kept** tab lists them all. With
+`tuning=<file>`, the tuning log (annkescan's `TUNING.md`) is shown at the end of the help page.
+
 The admin also has a **help** tab beside the cameras, which says all this, with the settings as they are (with
 `annkescan=<its config>`, annkescan's too: what it looks for where, and its rules).
 

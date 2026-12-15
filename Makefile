@@ -46,10 +46,10 @@ install_default: $(CFG_SRC)
 	install -m 600 $(CFG_SRC) $(DIR_DEFAULT)/$(INSTALL)
 install_storage: $(TARGET)-storage.service
 	$(call install_service_systemd,$(TARGET)-storage,$(INSTALL)-storage)
-# all that it may write: the folder the admin's screens go in, when the config has one (screens=)
+# all that it may write: the folders the admin's screens and marks to keep go in, when the config has them (screens=, kept=)
 install_screens: $(CFG_SRC)
 	install -d $(DIR_SYSTEMD)/$(INSTALL).service.d
-	sed -n 's|^screens=\(..*\)|[Service]\nReadWritePaths=-\1|p' $(CFG_SRC) > $(DIR_SYSTEMD)/$(INSTALL).service.d/screens.conf
+	{ echo '[Service]'; sed -n 's/^\(screens\|kept\)=\(..*\)/ReadWritePaths=-\2/p' $(CFG_SRC); } > $(DIR_SYSTEMD)/$(INSTALL).service.d/screens.conf
 install_service: $(TARGET).service install_screens
 	$(call install_service_systemd,$(TARGET),$(INSTALL))
 install: check install_target install_pwa install_default install_storage install_service
