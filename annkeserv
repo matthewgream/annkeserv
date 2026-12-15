@@ -26,8 +26,8 @@
 // per change of its directory (annkescan renames its files into place, which updates the mtime).
 //
 // A camera can also have detections (detections-<name>=<directory>): the stills annkescan-realtime found
-// a vehicle in, with boxes, as <YYYYMMDD>/<YYYYMMDDHHMMSS>.jpg in UTC, and those with people or animals, as
-// <YYYYMMDDHHMMSS>-people.jpg and -animals.jpg. They are shown by local time: the calendar shows days with any in orange, with
+// a vehicle in, with boxes, as <YYYYMMDD>/<YYYYMMDDHHMMSS>.jpg in UTC, and those with people or animals, or movement on the
+// path, as <YYYYMMDDHHMMSS>-people.jpg, -animals.jpg and -path.jpg. They are shown by local time: the calendar shows days with any in orange, with
 // their count on hover, and a day's page lists each after the day's files, the still on hover.
 //
 // With screens=<directory>, annkescan's folder of known false positives, the user "admin" can add to it from a day's page,
@@ -93,7 +93,7 @@ if (!CAMERAS.length) {
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const RE_DAY = /^\d{8}$/;
 const RE_FILE = /^[\w-]*?(\d{8})(\d{6})?(?:_\d+)?\.mp4$/;   // <prefix>_<YYYYMMDD>[<HHMMSS>][_<n>].mp4
-const RE_DETECTION = /^(\d{8})\d{6}(?:-(people|animals))?\.jpg$/; // <YYYYMMDDHHMMSS>[-<group>].jpg, in UTC, in its UTC day's directory
+const RE_DETECTION = /^(\d{8})\d{6}(?:-(people|animals|path))?\.jpg$/; // <YYYYMMDDHHMMSS>[-<group>].jpg, in UTC, in its UTC day's directory
 const two = (n) => String(n).padStart(2, '0');
 const fmtDate = (d) => `${d.slice(0, 4)} ${MONTHS[Number(d.slice(4, 6)) - 1]} ${Number(d.slice(6, 8))}`;
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -224,7 +224,7 @@ async function movieOf(file, stat) {
 // annkescan's results for a day's directory: per clip what was found, and whether there is a thumbnail; re-read only
 // when the directory has changed. And, by the screens as they are now, what was seen (group -> best score), and
 // per group how many clips
-const GROUPS = { people: '🚶', animals: '🐾', vehicles: '🚗' };
+const GROUPS = { people: '🚶', animals: '🐾', vehicles: '🚗', path: '👣' }; // path: wide's movement on the path
 const dayResults = new Map();                       // dir -> { mtimeMs, clips, checked, groups, seen: Map(name -> { seen, thumb, dets }) }
 async function results(cam, dir) {
     return bySeen(cam, await readDay(dir));
@@ -347,7 +347,7 @@ async function unscreen(cam, { file }) {
 }
 
 // What the admin marks to keep, as JSON: {name, on: true|false}, a clip's name without .mp4 or a still's without .jpg
-const RE_KEEP = /^(?:[\w-]*?\d{8}(?:\d{6})?(?:_\d+)?|\d{14}(?:-(?:people|animals))?)$/;
+const RE_KEEP = /^(?:[\w-]*?\d{8}(?:\d{6})?(?:_\d+)?|\d{14}(?:-(?:people|animals|path))?)$/;
 const keptFile = (cam, name) => `${cam.name}-${name}.json`;
 const keptNow = async () => new Set(KEPT ? await fs.promises.readdir(KEPT).catch(() => []) : []);
 async function keep(cam, { name, on }) {
@@ -651,7 +651,7 @@ async function pageHelp() {
     const known = Object.keys(scan).length > 0, v = (k, d = '') => scan[k] || d;
     const c = (t) => `<code>${esc(t)}</code>`;
     const threshold = v('threshold', '0.4'), people = v('realtime-people-threshold') || threshold;
-    const largest = v('realtime-animals-largest'), areas = v('realtime-animals-areas').split(/\s+/).filter(Boolean);
+    const largest = v('realtime-animals-largest'), areas = v('realtime-animals-areas').split(/\s+/).filter(Boolean), onPath = !!v('realtime-path-topic');
     const clips = Object.entries(scan).filter(([k, x]) => k.startsWith('camera-') && x).map(([k, x]) => `<b>${esc(k.slice(7))}</b>: ${esc(x.split(',').join(', '))}`);
     const below = Object.entries(BELOW).map(([cam, b]) => `${esc(cam)} ${b}`);
     const tuning = TUNING ? markdown(await fs.promises.readFile(TUNING, 'utf8').catch(() => '')) : '';
@@ -663,7 +663,7 @@ async function pageHelp() {
         <li><b>wide</b>: each still as it comes (about every 30 s), by annkescan-realtime: vehicles in the drive's zone, and
             people${v('realtime-animals-topic') ? ' and animals' : ''} where something changed more than usual (3 searches at most). People count from a score of ${said(people)}.
             ${v('realtime-animals-topic') ? `Animals by YOLO26s's (bird, cat, dog, horse, sheep, cow)${v('realtime-megadetector') ? ' and MegaDetector, for wildlife cameras: COCO has no deer' : ''}; MegaDetector calls people animals too.` : 'Animals are not looked for live.'}
-            Pictures of what was found are kept, and shown here by the day.</li>
+            ${onPath ? `And ${GROUPS.path} <b>movement on the path</b> (below).` : ''} Pictures of what was found are kept, and shown here by the day.</li>
         <li><b>the clips' cameras</b> (${said(clips.join('; ') || 'none')}): each clip after annkepull brings it from the
             camera's card (every 2 hours or so), by annkescan, from a score of ${said(threshold)}.</li>
         <li>Each of these can be switched off and on, per camera and kind, over MQTT (${c('camera/request')}; huuscon,
@@ -697,6 +697,20 @@ async function pageHelp() {
             (an area where they need a higher score: the leaves of a tree's crown).</li>
         <li>They are in annkescan's config, so there is no undo here; changed there, they apply to all that was found
             before at its next start. People are not touched by them.</li>
+    </ul>
+    <h2>${GROUPS.path} Movement on the path, at wide</h2>
+    <ul>
+        <li>${onPath ? 'Watched' : said('Not watched')}: where people walk too far off for the models (the far path by the fence,
+            ${c('wide-mask-path.png')} in the masks), what counts is the change itself: in <b>daylight</b> only (the camera in
+            colour; under the IR the far path is noise), blocks of the path that changed by 15 or more, in two or more
+            stills under 90 s apart, the change moving 512 px or more along it. So someone walking along it, not a branch tip
+            flickering in one place.</li>
+        <li>Left out: a block that changed 5 times or more in the day before (branches over the path, in the wind), and a
+            still where more than 20 blocks changed over the whole picture (the wind in all the trees).</li>
+        <li>Its score is not a model's: the most a block changed, of 100. Screen and remove work as for the rest; a screen
+            leaves out movement in that place.</li>
+        <li>It finds what moves, not what it is: a deer or a car on the path counts too. In a replay of 1 to 15 December,
+            18 in daylight: 13 people (5 the models had missed), 3 false (wind), 2 else.</li>
     </ul>
     <h2>After a button</h2>
     <ul>
