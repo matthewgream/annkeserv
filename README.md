@@ -66,7 +66,7 @@ adding weight to the pages:
   each, and how many have been checked so far;
 - the calendar shows days with anything seen in orange, and hovering any day gives a card with its clip
   count and what was seen.
-- under a day's title, the days either side that have something (the later on the left, as in the
+- under a day's title, side by side, the days either side that have something (the later first, as in the
   calendar), also by the arrow keys.
 
 A day's results are read once per change of its directory (annkescan renames its files into place,

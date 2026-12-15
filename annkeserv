@@ -435,7 +435,8 @@ const STYLE = `
         .left-out input { vertical-align: -2px; margin: 0 4px 0 0; }
         .item-list.hiding .det.out, .item-list.hiding .out-row, .item-list.hiding .out-only { display: none; }
         h1.day-title { margin-bottom: 4px; }
-        .day-nav { display: flex; justify-content: space-between; margin: 0 0 12px; font-size: 14px; }
+        .day-nav { display: flex; gap: 16px; margin: 0 0 12px; font-size: 14px; }
+        .day-nav > * { min-width: 100px; }
         .day-nav a { color: #4299e1; text-decoration: none; }
         .day-nav a:hover { text-decoration: underline; }
         .help { background-color: white; padding: 4px 24px 16px; border-radius: 8px; box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1); line-height: 1.5; }
@@ -817,7 +818,7 @@ async function pageDay(cam, date, days, admin) {
     // for the admin: how many of the things found are left out, which the list hides unless told not to
     const results = admin ? [...entries.map((e) => ({ ...e, result: resultOf(e) })), ...detections].filter((e) => e.dets) : [];
     const leftOut = results.flatMap((e) => places(cam, e.dets, e.result)).filter((p) => p.screen).length;
-    // the day after and the day before that have something, as the calendar has them: the later on the left
+    // the day after and the day before that have something, side by side at the left (the later first, as the calendar has them)
     const shown = [...shownDays(cam, days, admin).keys()].sort(),
         later = shown.find((d) => d > date),
         earlier = shown.findLast((d) => d < date);
