@@ -35,6 +35,9 @@
 // before and from now on; "remove" leaves out that one, in that clip or still alone. It is one file written there for
 // each (web-<...>.json, which "undo" deletes): annkescan and annkescan-realtime see it within seconds and go by it, and
 // so do the pages here, at once. Nothing else is written, and nothing of the archive is changed from here.
+// With screens-below-<camera>=<score>, a screen made here for that camera leaves out only those scoring less (or than
+// its own, and a little), so a clear one in that place still counts. What annkescan-realtime's own rules left out (an
+// animal too big, or not sure enough in an area) is shown to the admin as such, as those screened.
 //
 // Config: /etc/default/annkeserv (key=value).   Usage: annkeserv [config]
 
@@ -69,6 +72,8 @@ const USERNAME = cfg['username'] || '';             // empty: any will do
 const ADMIN = cfg['admin'] || 'admin';              // the username that may screen (with the same password)
 const SCREENS = cfg['screens'] || '';               // annkescan's folder of known false positives; empty: nobody may
 const PASSWORD = cfg['password'] || '';             // empty: no login
+// screens-below-<camera>=<score>: what a screen made here for that camera leaves out, at most; none: any score
+const BELOW = Object.fromEntries(Object.keys(cfg).filter((k) => k.startsWith('screens-below-') && num(k) !== undefined).map((k) => [k.slice('screens-below-'.length), num(k)]));
 const DIR_PWA = cfg['pwa'] || [path.join(__dirname, 'pwa'), '/usr/local/share/annkeserv'].find((d) => fs.existsSync(d));
 
 if (!CAMERAS.length) {
@@ -113,10 +118,16 @@ async function listDays(cam) {
 }
 
 // what a result (annkescan's .json) found and counts, and what it left out for a screen, which is gone by here as
-// the screens are now; undefined for one without (older than they are)
+// the screens are now, and for one of annkescan-realtime's rules (rule: size or area); undefined for one without (older)
+const RULED = ['size', 'area'];
 const foundIn = (r) =>
     Array.isArray(r?.detections)
-        ? [...r.detections, ...(r.ignored || []).filter((d) => d.why === 'screen' || d.why === 'removed')].map(({ group, score, box }) => ({ group, score, box }))
+        ? [...r.detections, ...(r.ignored || []).filter((d) => ['screen', 'removed', ...RULED].includes(d.why))].map(({ group, score, box, why }) => ({
+              group,
+              score,
+              box,
+              ...(RULED.includes(why) ? { rule: why } : {}),
+          }))
         : undefined;
 const readResult = (file) => fs.promises.readFile(file, 'utf8').then(JSON.parse);
 
@@ -257,7 +268,7 @@ function samePlace(s, box) {
     const x = (box[0] + box[2]) / 2, y = (box[1] + box[3]) / 2, ratio = area(box) / area(s);
     return x >= s[0] && x <= s[2] && y >= s[1] && y <= s[3] && ratio <= 2 && ratio >= 0.5;
 }
-const screens = { files: '', by: new Map() };       // files: their names and times; by: "<camera>/<group>" -> [{ box, only, file }]
+const screens = { files: '', by: new Map() };       // files: their names and times; by: "<camera>/<group>" -> [{ box, only, below, file }]
 async function loadScreens() {
     if (!SCREENS) return;
     const names = (await fs.promises.readdir(SCREENS).catch(() => [])).filter((n) => n.endsWith('.json')).sort();
@@ -270,13 +281,20 @@ async function loadScreens() {
         for (const d of r?.detections || []) {
             if (!r.camera || !d.group || !d.box) continue;
             const key = `${r.camera}/${d.group}`;
-            by.set(key, [...(by.get(key) || []), { box: d.box, only: r.only, file: n }]);
+            const below = !r.only && !isNaN(parseFloat(r.below)) ? Number(r.below) : undefined;
+            by.set(key, [...(by.get(key) || []), { box: d.box, only: r.only, below, file: n }]);
         }
     }
     Object.assign(screens, { files, by });
 }
-// the screen that leaves out a detection of <result>, if any
-const screenOf = (cam, d, result) => screens.by.get(`${cam.name}/${d.group}`)?.find((s) => (!s.only || s.only === result) && samePlace(s.box, d.box));
+// the screen that leaves out a detection of <result>, if any; or for a rule's, what it is ({ rule })
+const RULES = Object.fromEntries(RULED.map((rule) => [rule, { rule }]));
+const screenOf = (cam, d, result) =>
+    d.rule
+        ? RULES[d.rule]
+        : screens.by.get(`${cam.name}/${d.group}`)?.find((s) => (s.only ? s.only === result : s.below === undefined || !(d.score >= s.below)) && samePlace(s.box, d.box));
+// what a screen made here of <d> leaves out, at most (undefined: any score): the camera's, or a little over its own
+const belowFor = (cam, d) => (BELOW[cam.name] === undefined ? undefined : Math.max(BELOW[cam.name], Math.round((d.score + 0.05) * 100) / 100));
 // of a still's: whether any is left (one without a .json is as it is)
 const shows = (cam, e) => !e.dets || e.dets.some((d) => !screenOf(cam, d, e.result));
 
@@ -307,7 +325,8 @@ async function screen(cam, { result, group, box, only }) {
     const found = (await allResults(cam)).find((e) => e.result === result)?.dets.find((d) => d.group === group && JSON.stringify(d.box) === JSON.stringify(box));
     if (!found) throw Object.assign(new Error('no such detection'), { status: 404 });
     const name = `web-${cam.name}-${result}-${group}-${box[0]}-${box[1]}${only ? '-only' : ''}.json`, file = path.join(SCREENS, name);
-    const content = { camera: cam.name, ...(only ? { only: result } : { from: result }), detections: [found], by: 'annkeserv', made: new Date().toISOString() };
+    const below = only ? undefined : belowFor(cam, found);
+    const content = { camera: cam.name, ...(only ? { only: result } : { from: result, ...(below !== undefined ? { below } : {}) }), detections: [found], by: 'annkeserv', made: new Date().toISOString() };
     await fs.promises.writeFile(`${file}.part`, JSON.stringify(content) + '\n');
     await fs.promises.rename(`${file}.part`, file);
     return name;
@@ -613,6 +632,7 @@ function controls(cam, e, others) {
         const attrs = Object.entries(data).filter(([, v]) => v !== undefined).map(([k, v]) => ` data-${k}="${esc(v)}"`).join('');
         const button = (what, title, ask = '') => `<button data-do="${what}" title="${esc(title)}"${ask ? ` data-ask="${esc(ask)}"` : ''}>${what}</button>`;
         const text = `${GROUPS[p.group]} ${p.score.toFixed(2)}`;
+        if (p.screen?.rule) return `<span class="det out"${attrs} title="${p.screen.rule === 'size' ? 'too big for one (annkescan-realtime)' : 'its score is too low in this area (annkescan-realtime)'}">${text} ${p.screen.rule === 'size' ? 'too big' : 'too low here'}</span>`;
         if (p.screen) {
             const { only, file } = p.screen, also = only ? 0 : others(p).n;
             const what = only ? 'removed' : 'screened', mine = RE_SCREEN.test(file);
@@ -621,7 +641,8 @@ function controls(cam, e, others) {
             }</span>`;
         }
         const { n, days } = others(p), also = n ? `It also leaves out ${n_(n, 'other')} found before, on ${n_(days, 'day')}.` : 'None other was found there before.';
-        return `<span class="det"${attrs}>${text}${button('screen', `leave out any ${p.group} found in this place, before and from now on`, `Screen ${p.group} of about this size in this place, from now on? ${also}`)}${button('remove', 'leave out this one alone')}</span>`;
+        const below = belowFor(cam, p), under = below === undefined ? '' : `, scoring under ${below.toFixed(2)},`;
+        return `<span class="det"${attrs}>${text}${button('screen', `leave out any ${p.group} found in this place${under || ','} before and from now on`, `Screen ${p.group} of about this size in this place${under} from now on? ${also}`)}${button('remove', 'leave out this one alone')}</span>`;
     };
     const list = places(cam, e.dets, e.result);
     if (list.length <= 2) return list.map(chip).join('');
@@ -653,7 +674,8 @@ async function pageDay(cam, date, days, admin) {
     // for the admin: the camera's results that still count, to say what else a screen would leave out
     const all = admin ? await allResults(cam) : [];
     const others = (result) => (p) => {
-        const same = all.filter((e) => e.result !== result && e.dets.some((d) => d.group === p.group && samePlace(p.box, d.box) && (p.screen ? screenOf(cam, d, e.result) === p.screen : !screenOf(cam, d, e.result))));
+        const below = p.screen ? undefined : belowFor(cam, p);
+        const same = all.filter((e) => e.result !== result && e.dets.some((d) => d.group === p.group && samePlace(p.box, d.box) && (p.screen ? screenOf(cam, d, e.result) === p.screen : !screenOf(cam, d, e.result) && !(d.score >= below))));
         return { n: same.length, days: new Set(same.map((e) => e.date)).size };
     };
     const total = entries.reduce((t, e) => t + (e.secs || 0), 0);
