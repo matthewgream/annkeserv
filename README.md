@@ -66,6 +66,8 @@ adding weight to the pages:
   each, and how many have been checked so far;
 - the calendar shows days with anything seen in orange, and hovering any day gives a card with its clip
   count and what was seen.
+- under a day's title, the days either side that have something (the later on the left, as in the
+  calendar), also by the arrow keys.
 
 A day's results are read once per change of its directory (annkescan renames its files into place,
 which updates the directory's mtime), and all of them once at startup, in the background, so the
@@ -107,6 +109,9 @@ undo: they are its config's.
 
 What was left out stays on the admin's pages, in grey, with **undo**. Nobody else sees it, and it is not counted. The list
 hides it too, until "hide ... removed/screened", at its top right, is unticked; the browser tab keeps that from day to day.
+
+The admin also has a **help** tab beside the cameras, which says all this, with the settings as they are (with
+`annkescan=<its config>`, annkescan's too: what it looks for where, and its rules).
 
 Each is one small file in that folder, `web-<...>.json`, which undo deletes. annkescan (clips) and annkescan-realtime
 (wide's stills) go by them within seconds: they correct the results already written, and their pictures. The pages here go

@@ -74,6 +74,8 @@ const SCREENS = cfg['screens'] || '';               // annkescan's folder of kno
 const PASSWORD = cfg['password'] || '';             // empty: no login
 // screens-below-<camera>=<score>: what a screen made here for that camera leaves out, at most; none: any score
 const BELOW = Object.fromEntries(Object.keys(cfg).filter((k) => k.startsWith('screens-below-') && num(k) !== undefined).map((k) => [k.slice('screens-below-'.length), num(k)]));
+// annkescan=<its config>: read for the admin's help page, to say what it looks for and its rules as they are; empty: not said
+const ANNKESCAN = cfg['annkescan'] || '';
 const DIR_PWA = cfg['pwa'] || [path.join(__dirname, 'pwa'), '/usr/local/share/annkeserv'].find((d) => fs.existsSync(d));
 
 if (!CAMERAS.length) {
@@ -89,6 +91,8 @@ const RE_FILE = /^[\w-]*?(\d{8})(\d{6})?(?:_\d+)?\.mp4$/;   // <prefix>_<YYYYMMD
 const RE_DETECTION = /^(\d{8})\d{6}(?:-(people|animals))?\.jpg$/; // <YYYYMMDDHHMMSS>[-<group>].jpg, in UTC, in its UTC day's directory
 const two = (n) => String(n).padStart(2, '0');
 const fmtDate = (d) => `${d.slice(0, 4)} ${MONTHS[Number(d.slice(4, 6)) - 1]} ${Number(d.slice(6, 8))}`;
+const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const fmtDay = (d) => `${DAYS[new Date(Number(d.slice(0, 4)), Number(d.slice(4, 6)) - 1, Number(d.slice(6, 8))).getDay()]} ${Number(d.slice(6, 8))} ${MONTHS[Number(d.slice(4, 6)) - 1].slice(0, 3)}`;
 const fmtTime = (t) => `${t.slice(0, 2)}:${t.slice(2, 4)}:${t.slice(4, 6)}`;
 const fmtSize = (bytes) => (bytes < 1048576 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1048576).toFixed(1)} MB`);
 const fmtLength = (secs) => {
@@ -430,6 +434,15 @@ const STYLE = `
         .left-out label { cursor: pointer; }
         .left-out input { vertical-align: -2px; margin: 0 4px 0 0; }
         .item-list.hiding .det.out, .item-list.hiding .out-row, .item-list.hiding .out-only { display: none; }
+        h1.day-title { margin-bottom: 4px; }
+        .day-nav { display: flex; justify-content: space-between; margin: 0 0 12px; font-size: 14px; }
+        .day-nav a { color: #4299e1; text-decoration: none; }
+        .day-nav a:hover { text-decoration: underline; }
+        .help { background-color: white; padding: 4px 24px 16px; border-radius: 8px; box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1); line-height: 1.5; }
+        .help h2 { color: #4299e1; font-size: 18px; margin: 20px 0 6px; }
+        .help li { margin-bottom: 4px; }
+        .help code { background-color: #edf2f7; padding: 0 4px; border-radius: 4px; font-size: 14px; }
+        .help .k { font-weight: 600; }
         #mark { display: none; position: fixed; z-index: 11; border: 3px solid #00e5ff; border-radius: 4px; box-sizing: border-box; pointer-events: none; }`;
 
 async function page(title, cam, date, body, admin) {
@@ -457,7 +470,7 @@ async function page(title, cam, date, body, admin) {
     </style>
 </head>
 <body>
-    <div class="selector">${selector}${admin ? '<span class="admin">admin</span>' : ''}</div>
+    <div class="selector">${selector}${admin ? `<a href="/help"${cam ? '' : ' class="current"'}>help</a><span class="admin">admin</span>` : ''}</div>
 ${body}
 </body>
 </html>
@@ -529,13 +542,96 @@ function calendar(cam, days, found) {
     return rows.join('');
 }
 
-async function pageList(cam, admin) {
-    const days = await listDays(cam);
-    for (const [date, { detections, ...info }] of days) {
+// the admin's help: what is looked for where, and what screen, remove and the rules do, with the settings as they are now
+async function pageHelp() {
+    const scan = {};
+    if (ANNKESCAN)
+        for (const line of (await fs.promises.readFile(ANNKESCAN, 'utf8').catch(() => '')).split('\n')) {
+            const m = /^\s*([a-z][a-z0-9-]*)\s*=\s*(.*?)\s*$/.exec(line);
+            if (m) scan[m[1]] = m[2];
+        }
+    const known = Object.keys(scan).length > 0, v = (k, d = '') => scan[k] || d;
+    const c = (t) => `<code>${esc(t)}</code>`;
+    const threshold = v('threshold', '0.4'), people = v('realtime-people-threshold') || threshold;
+    const largest = v('realtime-animals-largest'), areas = v('realtime-animals-areas').split(/\s+/).filter(Boolean);
+    const clips = Object.entries(scan).filter(([k, x]) => k.startsWith('camera-') && x).map(([k, x]) => `<b>${esc(k.slice(7))}</b>: ${esc(x.split(',').join(', '))}`);
+    const below = Object.entries(BELOW).map(([cam, b]) => `${esc(cam)} ${b}`);
+    const said = (what) => (known ? what : `<i>(set in annkescan's config: give annkeserv ${c('annkescan=<its config>')} to see it here)</i>`);
+    const body = `    <h1>Help</h1>
+    <div class="help">
+    <h2>What is looked for, where</h2>
+    <ul>
+        <li><b>wide</b>: each still as it comes (about every 30 s), by annkescan-realtime: vehicles in the drive's zone, and
+            people${v('realtime-animals-topic') ? ' and animals' : ''} where something changed more than usual (3 searches at most). People count from a score of ${said(people)}.
+            ${v('realtime-animals-topic') ? `Animals by YOLO26s's (bird, cat, dog, horse, sheep, cow)${v('realtime-megadetector') ? ' and MegaDetector, for wildlife cameras: COCO has no deer' : ''}; MegaDetector calls people animals too.` : 'Animals are not looked for live.'}
+            Pictures of what was found are kept, and shown here by the day.</li>
+        <li><b>the clips' cameras</b> (${said(clips.join('; ') || 'none')}): each clip after annkepull brings it from the
+            camera's card (every 2 hours or so), by annkescan, from a score of ${said(threshold)}.</li>
+        <li>Each of these can be switched off and on, per camera and kind, over MQTT (${c('camera/request')}; huuscon,
+            or ${c('huustool camera')}). While off, nothing of that kind is found there: a gap. A clip goes by what was on when it was recorded.</li>
+    </ul>
+    <h2>The buttons, on a day's page</h2>
+    <ul>
+        <li>Each thing found has its score and two buttons. Over one, the picture is shown with that one marked in blue.</li>
+        <li><span class="k">screen</span>: leaves out whatever of its kind (people, animals, vehicles) is found <b>in that place</b>,
+            before and from now on, at that camera. The same place: the centre of what is found inside this one's box, and
+            half to twice its size. It asks first, saying how many others it would leave out.</li>
+        <li><span class="k">remove</span>: leaves out <b>that one alone</b>, in that clip or still, whatever its score. What comes
+            there later still counts. For where something real may well come.</li>
+        <li><span class="k">undo</span>: takes it away again; what it left out counts again. One made by hand (a file copied into
+            the folder) shows "(by hand)" and can't be undone here.</li>
+        <li>What is left out is hidden for everyone else, and not counted. Here it is hidden too, until
+            <i>hide N removed/screened</i>, at the top right of a day's list, is unticked (the browser tab keeps that): then it is in grey.</li>
+    </ul>
+    <h2>A screen's limit</h2>
+    <ul>
+        <li>${below.length ? `At ${below.join(', ')}: a screen made here leaves out only those scoring <b>less than that</b>, or than a little over
+            its own score if that was higher (the question before says which). Something clear in that place still counts.` : 'No camera has one: a screen leaves out whatever the score.'}
+            ${below.length ? 'Elsewhere, and for one made by hand without one, whatever the score.' : ''}</li>
+        <li>The limit is in the screen's file (${c('"below"')}), so one made before keeps its own.</li>
+    </ul>
+    <h2>wide's own rules for animals</h2>
+    <ul>
+        <li><span class="k">too big</span>: ${largest ? `an animal ${esc(largest)} px across or more (its box's shorter side; the still is 4256 px wide)` : said('none set')}.
+            Snow falling in the IR at night is as big as a search (640); the real ones have been 91 px at most.</li>
+        <li><span class="k">too low here</span>: ${areas.length ? areas.map((a) => `in ${esc(a.split(':')[0])}, under ${esc(a.split(':')[1] || '')}`).join('; ') : said('none set')}
+            (an area where they need a higher score: the leaves of a tree's crown).</li>
+        <li>They are in annkescan's config, so there is no undo here; changed there, they apply to all that was found
+            before at its next start. People are not touched by them.</li>
+    </ul>
+    <h2>After a button</h2>
+    <ul>
+        <li>The page shows it at once. annkescan (the clips) and annkescan-realtime (wide) go by it within seconds, or after the
+            clip in hand: they correct what they had written, and its pictures.</li>
+        <li>At wide, a person or animal left out is not told (MQTT), but its picture is kept, with it marked, so what is left
+            out can be looked over. A vehicle left out is as if it were not in the zone.</li>
+        <li>Each is a small file, ${c('web-<camera>-<result>-<kind>-<x>-<y>[-only].json')}, in ${c(SCREENS || '(no folder)')};
+            nothing else is written. They are also the record of what was false, to tune by later.</li>
+    </ul>
+    <h2>To keep in mind</h2>
+    <ul>
+        <li>A screen goes by place and size, not by what is there: a person bending over a screened flower pot was hidden with
+            it. Where people or animals walk, remove rather than screen, or keep the limit.</li>
+        <li>A screen on people hides people; one on animals, animals: a person by a screened trunk still counts.</li>
+        <li>Something real that scores low (far off, half hidden) can be left out by a screen or a rule; a clear one should not be.</li>
+        <li>No detector is right every time: what is left wrong is for remove.</li>
+    </ul>
+    </div>`;
+    return page('Help', undefined, undefined, body, true);
+}
+
+// the days there is something on, for whoever is looking: a day of nothing but what is left out is the admin's alone
+function shownDays(cam, all, admin) {
+    const days = new Map();
+    for (const [date, { detections, ...info }] of all) {
         const counted = (detections || []).filter((d) => shows(cam, d));
         if (counted.length || info.dir || info.files || (detections && admin)) days.set(date, { ...info, detections: detections && counted });
-        else days.delete(date);
     }
+    return days;
+}
+
+async function pageList(cam, admin) {
+    const days = shownDays(cam, await listDays(cam), admin);
     const found = new Map(
         await Promise.all([...days].filter(([, info]) => info.dir).map(async ([date]) => [date, await resultsSoon(cam, path.join(cam.dir, date))]))
     );
@@ -584,6 +680,15 @@ const THUMB_SCRIPT = `
         document.documentElement.addEventListener('mouseleave', hide);
         thumb.addEventListener('load', () => at && over && place());
         thumb.addEventListener('error', hide);
+    </script>`;
+// the arrow keys go to the days either side, as their links
+const DAY_KEYS = `
+    <script>
+        document.addEventListener('keydown', (e) => {
+            if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.target.closest?.('input, textarea, select')) return;
+            const a = document.querySelector('.day-nav a[data-key="' + e.key + '"]');
+            if (a) location.href = a.href;
+        });
     </script>`;
 const ADMIN_SCRIPT = `
     <script>
@@ -712,11 +817,18 @@ async function pageDay(cam, date, days, admin) {
     // for the admin: how many of the things found are left out, which the list hides unless told not to
     const results = admin ? [...entries.map((e) => ({ ...e, result: resultOf(e) })), ...detections].filter((e) => e.dets) : [];
     const leftOut = results.flatMap((e) => places(cam, e.dets, e.result)).filter((p) => p.screen).length;
-    const body = `    <h1><a href="/${esc(cam.name)}/list">${esc(cam.name)}</a>: ${fmtDate(date)}</h1>
+    // the day after and the day before that have something, as the calendar has them: the later on the left
+    const shown = [...shownDays(cam, days, admin).keys()].sort(),
+        later = shown.find((d) => d > date),
+        earlier = shown.findLast((d) => d < date);
+    const to = (d, text, key) => (d ? `<a href="/${esc(cam.name)}/list/${d}" data-key="${key}" title="${fmtDate(d)} (${key === 'ArrowLeft' ? '&larr;' : '&rarr;'})">${text}</a>` : '<span></span>');
+    const nav = `
+    <p class="day-nav">${to(later, `&lsaquo; ${later && fmtDay(later)}`, 'ArrowLeft')}${to(earlier, `${earlier && fmtDay(earlier)} &rsaquo;`, 'ArrowRight')}</p>`;
+    const body = `    <h1 class="day-title"><a href="/${esc(cam.name)}/list">${esc(cam.name)}</a>: ${fmtDate(date)}</h1>${nav}
     <p class="day-summary">${summary.join(' &middot; ')}</p>
     <div class="item-list${admin ? ' admin-list hiding' : ''}">${leftOut ? `
             <div class="left-out"><label><input type="checkbox" checked autocomplete="off">hide ${leftOut} removed/screened</label></div>` : ''}${rows.map((r) => r.html).join('')}
-    </div>${admin || entries.some((e) => e.thumb) || detections.length ? THUMB_SCRIPT : ''}${admin ? ADMIN_SCRIPT : ''}`;
+    </div>${admin || entries.some((e) => e.thumb) || detections.length ? THUMB_SCRIPT : ''}${admin ? ADMIN_SCRIPT : ''}${DAY_KEYS}`;
     return page(`Camera: ${cam.name}: ${fmtDate(date)}`, cam, date, body, admin);
 }
 
@@ -810,6 +922,7 @@ async function route(req, res) {
         res.writeHead(302, { Location: '/' });
         return res.end();
     }
+    if (parts[0] === 'help' && parts.length === 1 && user.admin && req.method !== 'POST') return sendHtml(res, await pageHelp());
     const cam = CAMERAS.find((c) => c.name === parts[0]);
     const act = req.method === 'POST' && cam && parts.length === 2 && { screen, unscreen }[parts[1]];
     if (req.method === 'POST') {
