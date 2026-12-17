@@ -37,7 +37,7 @@
 // so do the pages here, at once. Nothing else is written, and nothing of the archive is changed from here.
 // With screens-below-<camera>=<score>, a screen made here for that camera leaves out only those scoring less (or than
 // its own, and a little), so a clear one in that place still counts. What annkescan-realtime's own rules left out (an
-// animal too big, or not sure enough in an area) is shown to the admin as such, as those screened.
+// animal or a person too big, or an animal not sure enough in an area) is shown to the admin as such, as those screened.
 //
 // Config: /etc/default/annkeserv (key=value).   Usage: annkeserv [config]
 
@@ -683,7 +683,7 @@ async function pageHelp() {
     const known = Object.keys(scan).length > 0, v = (k, d = '') => scan[k] || d;
     const c = (t) => `<code>${esc(t)}</code>`;
     const threshold = v('threshold', '0.4'), people = v('realtime-people-threshold') || threshold;
-    const largest = v('realtime-animals-largest'), areas = v('realtime-animals-areas').split(/\s+/).filter(Boolean), onPath = !!v('realtime-path-topic');
+    const largest = v('realtime-animals-largest'), peopleLargest = v('realtime-people-largest'), areas = v('realtime-animals-areas').split(/\s+/).filter(Boolean), onPath = !!v('realtime-path-topic');
     const clips = Object.entries(scan).filter(([k, x]) => k.startsWith('camera-') && x).map(([k, x]) => `<b>${esc(k.slice(7))}</b>: ${esc(x.split(',').join(', '))}`);
     const below = Object.entries(BELOW).map(([cam, b]) => `${esc(cam)} ${b}`);
     const tuning = TUNING ? markdown(await fs.promises.readFile(TUNING, 'utf8').catch(() => '')) : '';
@@ -721,14 +721,16 @@ async function pageHelp() {
             ${below.length ? 'Elsewhere, and for one made by hand without one, whatever the score.' : ''}</li>
         <li>The limit is in the screen's file (${c('"below"')}), so one made before keeps its own.</li>
     </ul>
-    <h2>wide's own rules for animals</h2>
+    <h2>wide's own rules for animals and people</h2>
     <ul>
         <li><span class="k">too big</span>: ${largest ? `an animal ${esc(largest)} px across or more (its box's shorter side; the still is 4256 px wide)` : said('none set')}.
             Snow falling in the IR at night is as big as a search (640); the real ones have been 91 px at most.</li>
+        <li><span class="k">too big</span>, people: ${peopleLargest ? `a person ${esc(peopleLargest)} px across or more` : said('none set')}. Snow in the IR at night is
+            called a person too, the whole of a search; the real ones have been 90 px at most.</li>
         <li><span class="k">too low here</span>: ${areas.length ? areas.map((a) => `in ${esc(a.split(':')[0])}, under ${esc(a.split(':')[1] || '')}`).join('; ') : said('none set')}
             (an area where they need a higher score: the leaves of a tree's crown).</li>
         <li>They are in annkescan's config, so there is no undo here; changed there, they apply to all that was found
-            before at its next start. People are not touched by them.</li>
+            before at its next start. People have only the size.</li>
     </ul>
     <h2>${GROUPS.path} Movement on the path, at wide</h2>
     <ul>
